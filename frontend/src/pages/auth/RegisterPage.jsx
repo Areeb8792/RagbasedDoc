@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
+import { AmbientBackground } from '../../components/common/AmbientBackground';
 import { Loader2, ArrowRight } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -42,9 +43,17 @@ export const RegisterPage = () => {
 
     setLoading(true);
     try {
-      await register(formData);
-      toast.success('Registration successful! Please sign in.');
-      navigate('/login');
+      const res = await register(formData);
+      toast.success('Registration successful! Please check your email for the verification code.');
+      navigate('/verify-email', {
+        state: {
+          challengeId: res.challenge_id,
+          email: res.email || formData.email,
+          maskedEmail: res.masked_email,
+          resendCooldown: res.resend_cooldown || 60,
+          expiresIn: res.expires_in || 300,
+        }
+      });
     } catch (err) {
       const errorMsg =
         err.response?.data?.error?.details?.username?.[0] ||
@@ -58,25 +67,9 @@ export const RegisterPage = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#18100C] text-[#FBF8F5] flex flex-col justify-between relative overflow-x-hidden font-sans py-6">
-      {/* Ambient background lighting meshes for frosted glass refraction */}
-      <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden" aria-hidden="true">
-        <div
-          className="absolute -top-32 -right-32 w-[600px] h-[600px] rounded-full blur-[140px] opacity-[0.14]"
-          style={{ background: 'radial-gradient(circle, #EA7957 0%, transparent 70%)' }}
-        />
-        <div
-          className="absolute top-1/2 -left-40 w-[650px] h-[650px] rounded-full blur-[150px] opacity-[0.10]"
-          style={{ background: 'radial-gradient(circle, #C26344 0%, transparent 70%)' }}
-        />
-        <div 
-          className="absolute inset-0 opacity-15"
-          style={{
-            backgroundImage: 'radial-gradient(circle, rgba(234, 121, 87, 0.18) 1px, transparent 1px)',
-            backgroundSize: '24px 24px'
-          }}
-        />
-      </div>
+    <div className="min-h-screen bg-[#160E0A] text-[#FBF8F5] flex flex-col justify-between relative overflow-x-hidden font-sans py-4 sm:py-6">
+      {/* Flowing illuminated copper ribbons background */}
+      <AmbientBackground />
 
       {/* Header */}
       <div className="p-6 sm:p-8 flex items-center justify-between max-w-7xl w-full mx-auto relative z-10">
@@ -85,7 +78,7 @@ export const RegisterPage = () => {
             <span className="font-extrabold text-2xl tracking-tight text-[#FBF8F5] font-heading">
               MORPHEUS
             </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-[#35251E] text-[#EA7957] border border-[#EA7957]/30">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-[#35251E] text-[#EA7957] border border-[#EA7957]/30 shadow-xs">
               v2.4
             </span>
           </div>
@@ -96,15 +89,15 @@ export const RegisterPage = () => {
 
       {/* Form Card */}
       <div className="flex-1 flex items-center justify-center p-4 relative z-10">
-        <div className="bg-[#20140E]/80 backdrop-blur-2xl rounded-2xl max-w-xl w-full border border-[#E7DAD1]/14 shadow-2xl p-8 sm:p-9 space-y-6">
+        <div className="bg-gradient-to-br from-[#3E271C]/52 via-[#29170E]/60 to-[#1C1009]/68 backdrop-blur-2xl rounded-[24px] max-w-xl w-full border border-[#FFDABE]/22 shadow-[0_16px_44px_-8px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,240,230,0.20)] p-8 sm:p-9 space-y-6">
           <div className="text-center space-y-2">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#EA7957]/15 backdrop-blur-md text-[#EA7957] text-[10px] font-mono font-semibold uppercase tracking-wider border border-[#EA7957]/30">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EA7957]/15 backdrop-blur-md text-[#EA7957] text-[10px] font-mono font-semibold uppercase tracking-wider border border-[#EA7957]/30 shadow-xs">
               <span>Student Registration</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#FBF8F5] font-heading">
               Create Student Account
             </h1>
-            <p className="text-xs text-[#D4C2B8]">
+            <p className="text-xs text-[#DCCAC0]">
               Register to interact with verified institutional knowledge, bylaws, and policies.
             </p>
           </div>
@@ -242,7 +235,7 @@ export const RegisterPage = () => {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3.5 rounded-xl bg-[#EA7957] hover:bg-[#df6a47] text-white font-medium text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#EA7957]/25 transition-all cursor-pointer disabled:opacity-50 mt-2"
+              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#EA7957] to-[#D46A48] hover:from-[#F58D68] hover:to-[#EA7957] text-white font-mono font-bold uppercase tracking-wider text-xs flex items-center justify-center gap-2 shadow-[0_4px_16px_rgba(234,121,87,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] border border-white/20 transition-all cursor-pointer disabled:opacity-50 mt-2"
             >
               {loading ? (
                 <>

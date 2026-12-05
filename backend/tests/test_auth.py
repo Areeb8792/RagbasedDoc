@@ -43,7 +43,8 @@ class AuthenticationTests(APITestCase):
         user = User.objects.create_user(
             username='logintest',
             email='logintest@college.edu',
-            password='MyPassword123!'
+            password='MyPassword123!',
+            is_email_verified=True
         )
         res = self.client.post(self.login_url, {
             'username': 'logintest',
@@ -57,7 +58,8 @@ class AuthenticationTests(APITestCase):
         user = User.objects.create_user(
             username='emailtest',
             email='emailuser@college.edu',
-            password='MyPassword123!'
+            password='MyPassword123!',
+            is_email_verified=True
         )
         res = self.client.post(self.login_url, {
             'username': 'emailuser@college.edu',

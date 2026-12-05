@@ -59,6 +59,83 @@ export const chatService = {
     return response.data;
   },
 
+  async askQuestionStream(questionOrObj, onEvent, options = {}, signal = null) {
+    let payload;
+    if (typeof questionOrObj === 'object' && questionOrObj !== null) {
+      payload = {
+        question: questionOrObj.question || questionOrObj.query,
+        conversation_id: questionOrObj.conversation_id || questionOrObj.conversationId,
+        category: questionOrObj.category,
+        language: questionOrObj.language,
+        scope: questionOrObj.scope,
+        collection_id: questionOrObj.collection_id || questionOrObj.collectionId,
+        document_id: questionOrObj.document_id || questionOrObj.documentId,
+      };
+    } else {
+      payload = {
+        question: questionOrObj,
+        conversation_id: options.conversationId || options.conversation_id,
+        category: options.category,
+        language: options.language,
+        scope: options.scope,
+        collection_id: options.collectionId || options.collection_id,
+        document_id: options.documentId || options.document_id,
+      };
+    }
+
+    const token = localStorage.getItem('access_token');
+    const baseUrl = api.defaults.baseURL || 'http://127.0.0.1:8000/api/v1';
+
+    const response = await fetch(`${baseUrl}/chat/ask/stream/`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    if (!response.ok) {
+      const errJson = await response.json().catch(() => ({}));
+      throw new Error(errJson.error || `Streaming request failed with status ${response.status}`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop(); // save incomplete line
+
+      for (const part of parts) {
+        const trimmed = part.trim();
+        if (trimmed.startsWith('data: ')) {
+          try {
+            const data = JSON.parse(trimmed.slice(6));
+            if (onEvent) onEvent(data);
+          } catch (e) {
+            console.warn('[SSE] Chunk parse error:', e, trimmed);
+          }
+        }
+      }
+    }
+
+    if (buffer.trim().startsWith('data: ')) {
+      try {
+        const data = JSON.parse(buffer.trim().slice(6));
+        if (onEvent) onEvent(data);
+      } catch (e) {
+        // ignore trailing
+      }
+    }
+  },
+
   async simplifyMessage(messageId, style) {
     const response = await api.post(`/chat/messages/${messageId}/simplify/`, { style });
     return response.data;

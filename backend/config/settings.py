@@ -79,6 +79,17 @@ ASGI_APPLICATION = 'config.asgi.application'
 # Database Setup: Supports DATABASE_URL (PostgreSQL + pgvector) with smooth fallback to SQLite for local development
 DATABASE_URL = os.getenv('DATABASE_URL', '')
 
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'morpheus-rag-cache',
+        'TIMEOUT': 3600,
+        'OPTIONS': {
+            'MAX_ENTRIES': 2000
+        }
+    }
+}
+
 if DATABASE_URL.startswith('postgres://') or DATABASE_URL.startswith('postgresql://'):
     import urllib.parse
     url = urllib.parse.urlparse(DATABASE_URL)
@@ -96,6 +107,8 @@ if DATABASE_URL.startswith('postgres://') or DATABASE_URL.startswith('postgresql
             'HOST': url.hostname,
             'PORT': url.port or 5432,
             'OPTIONS': db_options,
+            'CONN_MAX_AGE': int(os.getenv('CONN_MAX_AGE', '600')),
+            'CONN_HEALTH_CHECKS': True,
         }
     }
 else:
@@ -312,6 +325,18 @@ EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'True').lower() in ('true', '1', 'yes
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'Morpheus Campus Assistant <noreply@morpheus.campus.edu>')
+EMAIL_TIMEOUT = int(os.getenv('EMAIL_TIMEOUT', '10'))
+RESEND_API_KEY = os.getenv('RESEND_API_KEY', '')
+EMAIL_PROVIDER = os.getenv('EMAIL_PROVIDER', 'smtp')
+
+# ========================================================
+# OTP Email Verification & Security Configuration
+# ========================================================
+OTP_HMAC_SECRET = os.getenv('OTP_HMAC_SECRET', '')
+OTP_EXPIRY_SECONDS = int(os.getenv('OTP_EXPIRY_SECONDS', '300'))  # 5 minutes
+OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv('OTP_RESEND_COOLDOWN_SECONDS', '60'))  # 60 seconds
+OTP_MAX_ATTEMPTS = int(os.getenv('OTP_MAX_ATTEMPTS', '5'))  # max failed attempts per challenge
+OTP_MAX_RESENDS_PER_HOUR = int(os.getenv('OTP_MAX_RESENDS_PER_HOUR', '5'))  # max resends per hour per user
 
 # ========================================================
 # Testmail.app Integration Testing Configuration

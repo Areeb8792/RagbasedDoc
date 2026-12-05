@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { UniversalSidebar } from './UniversalSidebar';
+import { AmbientBackground } from '../common/AmbientBackground';
 import { useAuth } from '../../context/AuthContext';
 import { Menu } from 'lucide-react';
 
@@ -33,35 +34,11 @@ export const StudentLayout = () => {
   };
 
   return (
-    <div className="h-screen bg-[#18100C] text-[#FBF8F5] flex flex-col relative overflow-hidden font-sans">
-      {/* Ambient background lighting meshes for frosted glass refraction */}
-      <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden" aria-hidden="true">
-        {/* Top-right subtle coral ambient light */}
-        <div
-          className="absolute -top-32 -right-32 w-[600px] h-[600px] rounded-full blur-[140px] opacity-[0.12]"
-          style={{ background: 'radial-gradient(circle, #EA7957 0%, transparent 70%)' }}
-        />
-        {/* Center-left subtle warm ambient glow */}
-        <div
-          className="absolute top-1/3 -left-36 w-[650px] h-[650px] rounded-full blur-[150px] opacity-[0.09]"
-          style={{ background: 'radial-gradient(circle, #C26344 0%, transparent 70%)' }}
-        />
-        {/* Bottom-right subtle deep amber glow */}
-        <div
-          className="absolute -bottom-40 right-1/4 w-[500px] h-[500px] rounded-full blur-[160px] opacity-[0.07]"
-          style={{ background: 'radial-gradient(circle, #8C472E 0%, transparent 70%)' }}
-        />
-        {/* Delicate warm dotted grid texture */}
-        <div
-          className="absolute inset-0 opacity-15"
-          style={{
-            backgroundImage: 'radial-gradient(circle, rgba(234, 121, 87, 0.18) 1px, transparent 1px)',
-            backgroundSize: '24px 24px',
-          }}
-        />
-      </div>
+    <div className="h-screen bg-[#160E0A] text-[#FBF8F5] flex flex-col relative overflow-hidden font-sans">
+      {/* Ambient background with flowing illuminated copper ribbons */}
+      <AmbientBackground />
 
-      {/* Persistent Left Universal Sidebar */}
+      {/* Persistent Floating Left Universal Sidebar */}
       <UniversalSidebar
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -72,14 +49,14 @@ export const StudentLayout = () => {
       {/* Main Content Area */}
       <div
         className={`${
-          isCollapsed ? 'lg:ml-[72px]' : 'lg:ml-64'
+          isCollapsed ? 'lg:ml-[88px]' : 'lg:ml-[276px]'
         } flex flex-col flex-1 h-full min-w-0 min-h-0 relative z-10 transition-[margin] duration-300 ease-in-out overflow-hidden`}
       >
         {/* Mobile Header Bar with glassmorphic styling */}
-        <header className="lg:hidden h-14 bg-[#201510]/85 backdrop-blur-xl border-b border-[#E7DAD1]/10 px-4 flex items-center justify-between shrink-0 z-30 shadow-md">
+        <header className="lg:hidden h-14 bg-[#201510]/85 backdrop-blur-xl border-b border-[#FFDABE]/15 px-4 flex items-center justify-between shrink-0 z-30 shadow-md">
           <button
             onClick={() => setSidebarOpen(true)}
-            className="p-1.5 rounded-lg text-[#D4C2B8] hover:text-[#FBF8F5] hover:bg-[#33231B] cursor-pointer"
+            className="p-1.5 rounded-lg text-[#DCCAC0] hover:text-[#FBF8F5] hover:bg-[#33231B] cursor-pointer"
             aria-label="Open universal navigation"
           >
             <Menu className="w-5 h-5" />
@@ -99,13 +76,13 @@ export const StudentLayout = () => {
         <main
           className={`flex-1 relative ${
             isChatRoute
-              ? 'p-3 sm:p-4 lg:p-5 flex flex-col min-h-0 overflow-hidden'
-              : 'p-3 sm:p-5 lg:p-6 overflow-y-auto'
+              ? 'p-3 sm:p-4 lg:p-4 lg:pr-5 flex flex-col min-h-0 overflow-hidden'
+              : 'p-3 sm:p-5 lg:p-5 lg:pr-6 overflow-y-auto'
           }`}
         >
           <div
-            className={`max-w-7xl mx-auto w-full ${
-              isChatRoute ? 'flex-1 flex flex-col min-h-0 h-full' : ''
+            className={`w-full ${
+              isChatRoute ? 'flex-1 flex flex-col min-h-0 h-full max-w-[1600px] mx-auto' : 'max-w-7xl mx-auto'
             }`}
           >
             <Outlet />

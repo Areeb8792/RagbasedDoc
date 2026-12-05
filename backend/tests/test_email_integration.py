@@ -22,6 +22,7 @@ from unittest.mock import patch, MagicMock
 from django.test import TestCase, override_settings
 from django.conf import settings
 from django.core.mail import send_mail
+from django.core import mail
 
 from tests.testmail_client import (
     TestmailClient,
@@ -187,25 +188,42 @@ class MorpheusApplicationEmailWorkflows(TestCase):
     - Transactional notifications
     """
 
-    def test_inspection_registration_workflow_email_status(self):
+    @override_settings(
+        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+        EMAIL_PROVIDER='smtp',
+    )
+    def test_registration_workflow_email_dispatch(self):
         """
-        Phase 1 Inspection Finding:
-        Morpheus registration (RegisterView) directly provisions active student/admin
-        accounts and issues JWT tokens. No outbound registration confirmation email
-        workflow is currently implemented in the codebase.
+        Verifies that registration dispatches an outbound email verification OTP
+        to the user's email address (compatible with Testmail.app routing).
         """
-        from accounts.views import RegisterView
-        self.assertTrue(
-            hasattr(RegisterView, 'create'),
-            "RegisterView exists in accounts.views"
-        )
-        # Verify that registration does not gate on email verification
-        from accounts.models import User
-        user = User(username="inspection_student", email="inspection@college.edu")
-        self.assertTrue(
-            user.is_active,
-            "Morpheus users are active upon creation; no verification email is required."
-        )
+        from rest_framework.test import APIClient
+        client = APIClient()
+        mail.outbox.clear()
+
+        testmail_client = TestmailClient(api_key="mock-key", namespace="testns")
+        target_email, tag = testmail_client.generate_address(prefix="reg")
+
+        payload = {
+            'username': f'test_{tag}',
+            'email': target_email,
+            'password': 'TestPassword123!',
+            'password_confirm': 'TestPassword123!',
+        }
+        res = client.post('/api/v1/auth/register/', payload, format='json')
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.data.get('status'), 'pending_verification')
+
+        # Verify email was dispatched to the Testmail inbox
+        self.assertEqual(len(mail.outbox), 1)
+        sent = mail.outbox[0]
+        self.assertEqual(sent.to, [target_email])
+        self.assertIn("Morpheus", sent.subject)
+        self.assertIn("Verify your email address", sent.subject)
+        
+        # Verify 6-digit OTP is in the email body
+        otp_match = re.search(r'\b\d{6}\b', sent.body)
+        self.assertIsNotNone(otp_match)
 
     def test_inspection_password_reset_workflow_status(self):
         """

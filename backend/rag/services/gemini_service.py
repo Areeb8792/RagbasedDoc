@@ -209,6 +209,124 @@ class GeminiService:
             ]
         }
 
+    def generate_grounded_answer_stream(
+        self,
+        query: str,
+        retrieved_chunks: List[Dict[str, Any]],
+        conversation_history: List[Dict[str, str]] = None,
+        language: str = "English"
+    ):
+        """
+        Streams grounded answer tokens in real-time using Gemini's generate_content_stream API
+        and IncrementalJsonStreamParser.
+        Yields tuples: ('token', delta_str) or ('complete', final_dict)
+        """
+        if not retrieved_chunks:
+            yield ('complete', {
+                'answer': (
+                    "I could not find sufficient information regarding your question in the available documents.\n\n"
+                    "If you believe this information should be available, please upload the relevant syllabus, notes, or policy documents."
+                ),
+                'insufficient_evidence': True,
+                'evidence_status': 'not_found',
+                'cited_sources': [],
+                'follow_up_questions': [
+                    "What documents or topics are currently available in this scope?",
+                    "Can you clarify or rephrase your question?",
+                    "How do I upload additional reference materials?"
+                ]
+            })
+            return
+
+        # Build structured context string
+        context_blocks = []
+        valid_source_ids = set()
+        for idx, item in enumerate(retrieved_chunks):
+            source_id = f"source_{idx + 1}"
+            valid_source_ids.add(source_id)
+            doc_title = item.get('document_title', 'Referenced Document')
+            page = item.get('page_number')
+            page_str = f"Page {page}" if page else item.get('section_title', 'General')
+            content = item.get('content', '')
+            context_blocks.append(
+                f"[{source_id}] Document: {doc_title} | Location: {page_str}\nExcerpt: {content}\n"
+            )
+
+        context_text = "\n---\n".join(context_blocks)
+
+        history_text = ""
+        if conversation_history:
+            history_lines = []
+            for msg in conversation_history[-6:]:
+                role = "User" if msg.get('role') == 'user' else "Morpheus"
+                history_lines.append(f"{role}: {msg.get('content')}")
+            history_text = "\nRecent Conversation Context:\n" + "\n".join(history_lines) + "\n"
+
+        system_instruction = RAG_SYSTEM_PROMPT.replace('{language}', language)
+
+        full_prompt = (
+            f"{system_instruction}\n\n"
+            f"{history_text}\n"
+            f"RETRIEVED OFFICIAL SOURCES:\n"
+            f"{context_text}\n\n"
+            f"USER QUESTION: {query}\n\n"
+            f"Generate the grounded response in valid JSON matching the specified schema."
+        )
+
+        if self.client:
+            from .stream_parser import IncrementalJsonStreamParser
+            from google.genai import types
+
+            for model_id in self.candidate_models:
+                parser = IncrementalJsonStreamParser()
+                config = types.GenerateContentConfig(
+                    temperature=0.1,
+                    response_mime_type="application/json"
+                )
+                try:
+                    response_stream = self.client.models.generate_content_stream(
+                        model=model_id,
+                        contents=full_prompt,
+                        config=config
+                    )
+                    accumulated_raw = []
+                    for chunk in response_stream:
+                        if chunk and chunk.text:
+                            accumulated_raw.append(chunk.text)
+                            deltas = parser.feed(chunk.text)
+                            for d in deltas:
+                                yield ('token', d)
+
+                    full_json_str = "".join(accumulated_raw)
+                    parsed = self._safe_parse_json(full_json_str)
+                    if parsed and 'answer' in parsed:
+                        cleaned_cited = [s for s in parsed.get('cited_sources', []) if s in valid_source_ids]
+                        parsed['cited_sources'] = cleaned_cited
+                        yield ('complete', parsed)
+                        return
+                    elif parser.get_full_answer():
+                        yield ('complete', {
+                            'answer': parser.get_full_answer(),
+                            'insufficient_evidence': False,
+                            'evidence_status': 'fully_supported',
+                            'cited_sources': list(valid_source_ids)[:2],
+                            'follow_up_questions': []
+                        })
+                        return
+                except Exception as err:
+                    logger.warning(f"Streaming error on candidate model {model_id}: {err}")
+                    continue
+
+        # Fallback if streaming call failed
+        fallback_res = self.generate_grounded_answer(
+            query=query,
+            retrieved_chunks=retrieved_chunks,
+            conversation_history=conversation_history,
+            language=language
+        )
+        yield ('token', fallback_res.get('answer', ''))
+        yield ('complete', fallback_res)
+
     def simplify_answer(self, original_answer: str, style: str) -> str:
         """
         Rewrites a verified answer into an alternate explanation style while preserving evidence.

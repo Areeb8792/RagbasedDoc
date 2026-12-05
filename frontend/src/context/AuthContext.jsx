@@ -38,6 +38,14 @@ export const AuthProvider = ({ children }) => {
     return data;
   };
 
+  const verifyEmail = async (challengeData) => {
+    const data = await authService.verifyEmail(challengeData);
+    if (data.user) {
+      setUser(data.user);
+    }
+    return data;
+  };
+
   const logout = () => {
     authService.logout();
     setUser(null);
@@ -56,6 +64,7 @@ export const AuthProvider = ({ children }) => {
       loading,
       login,
       register,
+      verifyEmail,
       logout,
       updateUser,
       isAdmin,

@@ -155,15 +155,15 @@ export const ChatHistorySidebar = ({
               }}
               className={`group relative flex items-center justify-between px-3 py-2 rounded-xl text-xs cursor-pointer transition-all ${
                 isActive
-                  ? 'bg-[#FCE4DA] text-[#A9432B] font-bold border-l-3 border-[#EA7957] shadow-xs'
-                  : 'text-[#D4C2B8] hover:bg-[#2F2019] hover:text-[#FBF8F5]'
+                  ? 'bg-gradient-to-r from-[#EA7957]/90 via-[#E4704E]/85 to-[#C98560]/80 text-white font-bold shadow-[0_4px_16px_rgba(234,121,87,0.35)] border border-white/20'
+                  : 'text-[#DCCAC0] hover:bg-white/[0.06] hover:text-[#FBF8F5]'
               }`}
               title={conv.title || 'Inquiry Session'}
             >
               <div className="flex items-center gap-2 overflow-hidden flex-1 mr-1">
                 <MessageSquare
                   className={`w-3.5 h-3.5 shrink-0 ${
-                    isActive ? 'text-[#A9432B]' : 'text-[#8C7669] group-hover:text-[#D4C2B8]'
+                    isActive ? 'text-white' : 'text-[#C98560] group-hover:text-white'
                   }`}
                 />
                 {isEditing ? (
@@ -174,7 +174,7 @@ export const ChatHistorySidebar = ({
                       onChange={(e) => setRenameTitle(e.target.value)}
                       onKeyDown={(e) => handleKeyDownRename(conv.id, e)}
                       autoFocus
-                      className="w-full bg-[#1A110C] border border-[#EA7957] text-[#FBF8F5] text-xs px-1.5 py-0.5 rounded outline-none"
+                      className="w-full bg-[#160D08] border border-[#EA7957] text-[#FBF8F5] text-xs px-2 py-0.5 rounded-lg outline-none"
                     />
                     <button
                       type="button"
@@ -189,7 +189,7 @@ export const ChatHistorySidebar = ({
                         e.stopPropagation();
                         setRenamingId(null);
                       }}
-                      className="p-1 text-[#8C7669] hover:text-white"
+                      className="p-1 text-[#B6A095] hover:text-white"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -198,7 +198,7 @@ export const ChatHistorySidebar = ({
                   <div className="flex flex-col overflow-hidden">
                     <span className="truncate">{conv.title || 'Untitled Inquiry'}</span>
                     {dateStr && (
-                      <span className={`text-[9px] font-mono leading-none mt-0.5 ${isActive ? 'text-[#A9432B]/70' : 'text-[#8C7669]'}`}>
+                      <span className={`text-[9px] font-mono leading-none mt-0.5 ${isActive ? 'text-white/80' : 'text-[#B6A095]'}`}>
                         {dateStr}
                       </span>
                     )}
@@ -215,9 +215,9 @@ export const ChatHistorySidebar = ({
                       e.stopPropagation();
                       setActiveMenuId(isMenuOpen ? null : conv.id);
                     }}
-                    className={`p-1 rounded text-[#8C7669] hover:text-[#EA7957] hover:bg-[#3D2920] transition-all opacity-0 group-hover:opacity-100 ${
-                      isActive ? 'opacity-100 hover:bg-[#F8D2C2]' : ''
-                    } ${isMenuOpen ? 'opacity-100 bg-[#3D2920] text-white' : ''}`}
+                    className={`p-1 rounded text-[#B6A095] hover:text-[#EA7957] hover:bg-white/[0.08] transition-all opacity-0 group-hover:opacity-100 ${
+                      isActive ? 'opacity-100 text-white hover:bg-white/[0.15]' : ''
+                    } ${isMenuOpen ? 'opacity-100 bg-white/[0.15] text-white' : ''}`}
                     title="Conversation options"
                     aria-label="Conversation options"
                   >
@@ -227,13 +227,13 @@ export const ChatHistorySidebar = ({
                   {/* Dropdown Menu */}
                   {isMenuOpen && (
                     <div
-                      className="absolute right-0 top-full mt-1 w-32 bg-[#1A120E] border border-[#3E2B21] rounded-xl shadow-xl py-1 z-50 text-xs font-sans"
+                      className="absolute right-0 top-full mt-1 w-32 bg-[#1E120C]/96 backdrop-blur-2xl border border-[#FFDABE]/20 rounded-xl shadow-2xl py-1 z-50 text-xs font-sans"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
                         type="button"
                         onClick={(e) => handleStartRename(conv, e)}
-                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[#D4C2B8] hover:text-white hover:bg-[#2F2019] transition-colors"
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[#DCCAC0] hover:text-white hover:bg-white/[0.08] transition-colors"
                       >
                         <Edit2 className="w-3 h-3 text-[#EA7957]" />
                         <span>Rename</span>
@@ -244,7 +244,7 @@ export const ChatHistorySidebar = ({
                           setActiveMenuId(null);
                           onDeleteConversation(conv.id, e);
                         }}
-                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:text-red-300 hover:bg-[#2F2019] transition-colors border-t border-[#3E2B21]"
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:text-red-300 hover:bg-white/[0.08] transition-colors border-t border-[#FFDABE]/10"
                       >
                         <Trash2 className="w-3 h-3" />
                         <span>Delete</span>
@@ -266,11 +266,11 @@ export const ChatHistorySidebar = ({
         /* EXPANDED HISTORY SIDEBAR */
         <>
           {/* Header */}
-          <div className="p-3.5 border-b border-[#E7DAD1]/10 flex flex-col gap-2.5 shrink-0">
+          <div className="p-3.5 border-b border-[#FFDABE]/12 flex flex-col gap-2.5 shrink-0">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <History className="w-4 h-4 text-[#EA7957]" />
-                <span className="font-mono text-xs font-bold text-[#F5ECE5] tracking-wider uppercase">
+                <span className="font-mono text-xs font-bold text-[#FBF8F5] tracking-wider uppercase">
                   Conversations
                 </span>
               </div>
@@ -279,12 +279,12 @@ export const ChatHistorySidebar = ({
               <button
                 type="button"
                 onClick={onToggleCollapse}
-                className="w-7 h-7 rounded-lg bg-[#2E1E17]/75 backdrop-blur-md border border-[#E7DAD1]/12 flex items-center justify-center hover:bg-[#38261E]/90 hover:border-[#EA7957]/30 text-[#D4C2B8] hover:text-white transition-all cursor-pointer relative group/colbtn shrink-0 shadow-xs"
+                className="w-7 h-7 rounded-lg bg-white/[0.05] backdrop-blur-md border border-[#FFDABE]/15 flex items-center justify-center hover:bg-white/[0.1] hover:border-[#EA7957]/40 text-[#DCCAC0] hover:text-white transition-all cursor-pointer relative group/colbtn shrink-0 shadow-xs"
                 aria-label="Collapse conversation history"
                 title="Collapse history"
               >
                 <PanelLeftClose className="w-4 h-4" />
-                <div className="absolute left-full ml-2.5 px-2.5 py-1 bg-[#1A110C]/95 backdrop-blur-xl text-[#F5ECE5] text-xs font-sans rounded-md border border-[#E7DAD1]/15 whitespace-nowrap opacity-0 group-hover/colbtn:opacity-100 transition-opacity pointer-events-none z-50 shadow-xl">
+                <div className="absolute left-full ml-2.5 px-2.5 py-1 bg-[#1A110C]/95 backdrop-blur-xl text-[#F5ECE5] text-xs font-sans rounded-md border border-[#FFDABE]/20 whitespace-nowrap opacity-0 group-hover/colbtn:opacity-100 transition-opacity pointer-events-none z-50 shadow-xl">
                   Collapse history
                 </div>
               </button>
@@ -297,7 +297,7 @@ export const ChatHistorySidebar = ({
                 onNewConversation();
                 if (onCloseMobile) onCloseMobile();
               }}
-              className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#EA7957] to-[#e06843] hover:from-[#df6a47] hover:to-[#d45834] border border-[#EA7957]/40 text-white text-xs font-mono font-bold tracking-wider uppercase flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer active:scale-98"
+              className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#EA7957] to-[#D46A48] hover:from-[#F58D68] hover:to-[#EA7957] border border-white/25 text-white text-xs font-mono font-bold tracking-wider uppercase flex items-center justify-center gap-2 shadow-[0_4px_16px_rgba(234,121,87,0.35),inset_0_1px_0_rgba(255,255,255,0.3)] transition-all cursor-pointer active:scale-98"
             >
               <Plus className="w-4 h-4" />
               <span>+ NEW CHAT</span>
@@ -305,13 +305,13 @@ export const ChatHistorySidebar = ({
 
             {/* Search Input */}
             <div className="relative mt-1">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#8C7669]" />
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#B6A095]" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search conversations..."
-                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#170E09]/75 backdrop-blur-md border border-[#E7DAD1]/12 text-xs text-[#FBF8F5] font-mono focus:border-[#EA7957]/60 focus:outline-none placeholder:text-[#6D594C] transition-colors"
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[#160D08]/80 backdrop-blur-md border border-[#FFDABE]/16 text-xs text-[#FBF8F5] font-mono focus:border-[#EA7957] focus:outline-none placeholder:text-[#8C7669] transition-colors"
               />
               {searchQuery && (
                 <button
@@ -429,7 +429,7 @@ export const ChatHistorySidebar = ({
       <aside
         id="ai-assistant-history-sidebar"
         aria-label="AI Assistant Conversation History"
-        className={`hidden lg:flex flex-col bg-[#1E130E]/75 backdrop-blur-2xl border border-[#E7DAD1]/10 rounded-2xl shrink-0 transition-all duration-300 ease-in-out shadow-lg overflow-hidden h-full ${
+        className={`hidden lg:flex flex-col bg-gradient-to-b from-[#2E1C13]/68 via-[#20130D]/75 to-[#160D08]/82 backdrop-blur-2xl border border-[#FFDABE]/22 rounded-[22px] shrink-0 transition-all duration-300 ease-in-out shadow-[0_16px_40px_-8px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,235,220,0.18)] overflow-hidden ${
           isCollapsed ? 'w-[54px]' : 'w-[270px]'
         }`}
       >

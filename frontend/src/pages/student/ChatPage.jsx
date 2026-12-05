@@ -92,6 +92,7 @@ export const ChatPage = () => {
 
   const messagesEndRef = useRef(null);
   const textareaRef = useRef(null);
+  const abortControllerRef = useRef(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -248,6 +249,15 @@ export const ChatPage = () => {
     }
   };
 
+  const handleStopGeneration = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      setLoading(false);
+      toast('Generation stopped.');
+    }
+  };
+
   const handleSendQuestion = async (customQuery = null) => {
     const query = (customQuery || inputQuery).trim();
     if (!query || loading) return;
@@ -258,10 +268,6 @@ export const ChatPage = () => {
       content: query,
       created_at: new Date().toISOString(),
     };
-
-    setMessages((prev) => [...prev, tempUserMsg]);
-    setInputQuery('');
-    setLoading(true);
 
     let scopeParam = 'all';
     let docIdParam = null;
@@ -285,103 +291,194 @@ export const ChatPage = () => {
       activeContextLabel = 'Searching across all your documents';
     }
 
-    try {
-      const response = await chatService.askQuestion({
-        query: query,
-        conversation_id: currentConversationId,
-        scope: scopeParam,
-        document_id: docIdParam,
-        collection_id: colIdParam,
-      });
+    const streamAssistantId = `asst-stream-${Date.now()}`;
+    const streamingPlaceholder = {
+      id: streamAssistantId,
+      role: 'assistant',
+      content: '',
+      citations: [],
+      follow_up_suggestions: [],
+      insufficient_evidence: false,
+      evidence_status: 'loading',
+      response_time_ms: 0,
+      is_saved: false,
+      is_streaming: true,
+      status_stage: 'Searching documents...',
+      context_label: activeContextLabel,
+      created_at: new Date().toISOString(),
+    };
 
-      if (!currentConversationId && response.conversation_id) {
-        setCurrentConversationId(response.conversation_id);
-        setSearchParams({ id: response.conversation_id });
-        const updated = await chatService.getConversations();
-        setConversations(updated.results || updated || []);
-      } else {
-        // Refresh conversation list to capture updated title/timestamp
-        const updated = await chatService.getConversations();
-        setConversations(updated.results || updated || []);
+    setMessages((prev) => [...prev, tempUserMsg, streamingPlaceholder]);
+    setInputQuery('');
+    setLoading(true);
+
+    abortControllerRef.current = new AbortController();
+    let streamedContent = '';
+    let streamCompleted = false;
+
+    try {
+      await chatService.askQuestionStream(
+        {
+          query: query,
+          conversation_id: currentConversationId,
+          scope: scopeParam,
+          document_id: docIdParam,
+          collection_id: colIdParam,
+        },
+        async (event) => {
+          if (event.event === 'connected') {
+            if (!currentConversationId && event.conversation_id) {
+              setCurrentConversationId(event.conversation_id);
+              setSearchParams({ id: event.conversation_id });
+            }
+          } else if (event.event === 'status') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === streamAssistantId ? { ...m, status_stage: event.stage } : m
+              )
+            );
+          } else if (event.event === 'token') {
+            streamedContent += event.delta;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === streamAssistantId
+                  ? {
+                      ...m,
+                      content: streamedContent,
+                      status_stage: null,
+                    }
+                  : m
+              )
+            );
+          } else if (event.event === 'complete') {
+            streamCompleted = true;
+            const rawMsg = event.message || {};
+            const finalContent =
+              (rawMsg.content || event.answer || streamedContent || '').trim() ||
+              (event.insufficient_evidence
+                ? "I couldn't find relevant information in your uploaded documents for this question."
+                : 'No response content could be generated.');
+
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === streamAssistantId
+                  ? {
+                      ...m,
+                      id: rawMsg.id || event.message_id || m.id,
+                      content: finalContent,
+                      citations: rawMsg.citations || event.citations || [],
+                      follow_up_suggestions:
+                        rawMsg.follow_up_suggestions || event.follow_up_suggestions || [],
+                      insufficient_evidence: event.insufficient_evidence ?? false,
+                      evidence_status: event.evidence_status || 'fully_supported',
+                      response_time_ms: rawMsg.response_time_ms || event.response_time_ms || 0,
+                      is_saved: rawMsg.is_saved || false,
+                      is_streaming: false,
+                      status_stage: null,
+                    }
+                  : m
+              )
+            );
+
+            if (!currentConversationId && event.conversation_id) {
+              setCurrentConversationId(event.conversation_id);
+              setSearchParams({ id: event.conversation_id });
+            }
+            chatService.getConversations().then((res) => {
+              setConversations(res.results || res || []);
+            });
+          } else if (event.event === 'error') {
+            throw new Error(event.error || 'Streaming error');
+          }
+        },
+        {},
+        abortControllerRef.current.signal
+      );
+    } catch (streamErr) {
+      if (streamErr.name === 'AbortError') {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === streamAssistantId
+              ? {
+                  ...m,
+                  is_streaming: false,
+                  status_stage: null,
+                  content: streamedContent || '[Generation stopped by user]',
+                }
+              : m
+          )
+        );
+        return;
       }
 
-      // Robust response parsing supporting dual backend contract
-      const rawMsg = response.message || {};
-      const answerContent =
-        rawMsg.content ||
-        response.answer ||
-        response.content ||
-        '';
+      console.warn('[CHAT] Streaming failed or unsupported, falling back to non-streaming:', streamErr);
 
-      const citations =
-        rawMsg.citations ||
-        response.citations ||
-        [];
+      if (!streamCompleted) {
+        try {
+          const response = await chatService.askQuestion({
+            query: query,
+            conversation_id: currentConversationId,
+            scope: scopeParam,
+            document_id: docIdParam,
+            collection_id: colIdParam,
+          });
 
-      const followUps =
-        rawMsg.follow_up_suggestions ||
-        response.follow_up_suggestions ||
-        [];
+          const rawMsg = response.message || {};
+          const answerContent =
+            (rawMsg.content || response.answer || response.content || '').trim() ||
+            (response.insufficient_evidence
+              ? "I couldn't find relevant information in your uploaded documents for this question."
+              : 'No response content could be generated.');
 
-      const insufficientEvidence =
-        rawMsg.insufficient_evidence ??
-        response.insufficient_evidence ??
-        false;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === streamAssistantId
+                ? {
+                    ...m,
+                    id: rawMsg.id || response.message_id || m.id,
+                    content: answerContent,
+                    citations: rawMsg.citations || response.citations || [],
+                    follow_up_suggestions:
+                      rawMsg.follow_up_suggestions || response.follow_up_suggestions || [],
+                    insufficient_evidence: response.insufficient_evidence ?? false,
+                    evidence_status: response.evidence_status || 'fully_supported',
+                    response_time_ms: rawMsg.response_time_ms || response.response_time_ms || 0,
+                    is_saved: rawMsg.is_saved || false,
+                    is_streaming: false,
+                    status_stage: null,
+                  }
+                : m
+            )
+          );
 
-      const evidenceStatus =
-        rawMsg.response_status ||
-        response.evidence_status ||
-        (insufficientEvidence ? 'not_found' : 'fully_supported');
-
-      const messageId =
-        rawMsg.id ||
-        response.message_id ||
-        `asst-${Date.now()}`;
-
-      const responseTime =
-        rawMsg.response_time_ms ||
-        response.response_time_ms ||
-        0;
-
-      // Final safety guarantee: an assistant message is NEVER blank
-      let finalContent = (answerContent || '').trim();
-      if (!finalContent) {
-        if (evidenceStatus === 'processing') {
-          finalContent = 'Your document is still being processed. Please try again once indexing is complete.';
-        } else if (insufficientEvidence) {
-          finalContent = "I couldn't find relevant information in your uploaded documents for this question.";
-        } else {
-          finalContent = 'No response content could be generated. Please try asking again.';
+          if (!currentConversationId && response.conversation_id) {
+            setCurrentConversationId(response.conversation_id);
+            setSearchParams({ id: response.conversation_id });
+          }
+          chatService.getConversations().then((res) => {
+            setConversations(res.results || res || []);
+          });
+        } catch (fallbackErr) {
+          console.error('AI response error:', fallbackErr);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === streamAssistantId
+                ? {
+                    ...m,
+                    content: 'Failed to retrieve answer. Please try asking again.',
+                    is_streaming: false,
+                    status_stage: null,
+                    insufficient_evidence: true,
+                  }
+                : m
+            )
+          );
+          toast.error(fallbackErr.message || 'Failed to retrieve answer.');
         }
       }
-
-      const assistantMsg = {
-        id: messageId,
-        role: 'assistant',
-        content: finalContent,
-        citations: citations,
-        follow_up_suggestions: followUps,
-        insufficient_evidence: insufficientEvidence,
-        evidence_status: evidenceStatus,
-        response_time_ms: responseTime,
-        is_saved: rawMsg.is_saved || false,
-        context_label: activeContextLabel,
-        created_at: rawMsg.created_at || new Date().toISOString(),
-      };
-
-      setMessages((prev) => [...prev, assistantMsg]);
-    } catch (err) {
-      console.error('AI response error:', err);
-      const errMsg =
-        typeof err.response?.data?.error === 'string'
-          ? err.response.data.error
-          : err.response?.data?.error?.message ||
-            err.response?.data?.message ||
-            err.message ||
-            'Failed to retrieve answer. Please retry.';
-      toast.error(errMsg);
     } finally {
       setLoading(false);
+      abortControllerRef.current = null;
     }
   };
 
@@ -455,7 +552,7 @@ export const ChatPage = () => {
   };
 
   return (
-    <div className="h-full flex flex-col min-h-0 overflow-hidden space-y-3">
+    <div className="h-full flex flex-col min-h-0 overflow-hidden gap-2.5">
       {/* Top Header matching Reference Design (Status badge removed as requested) */}
       <div className="flex items-center justify-between gap-3 shrink-0 pt-0.5">
         <div>
@@ -480,16 +577,16 @@ export const ChatPage = () => {
           {/* + NEW INQUIRY button */}
           <button
             onClick={handleNewConversation}
-            className="px-3.5 py-2 rounded-lg bg-[#2E1E17]/75 backdrop-blur-md hover:bg-[#3D2C22]/90 border border-[#E7DAD1]/12 text-[#F5ECE5] text-xs font-mono font-semibold uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#EA7957] to-[#D46A48] hover:from-[#F58D68] hover:to-[#EA7957] text-white text-xs font-mono font-bold uppercase tracking-wider flex items-center gap-1.5 shadow-[0_4px_16px_rgba(234,121,87,0.35),inset_0_1px_0_rgba(255,255,255,0.3)] border border-white/25 transition-all cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5 text-[#EA7957]" />
+            <Plus className="w-3.5 h-3.5" />
             <span>+ NEW INQUIRY</span>
           </button>
         </div>
       </div>
 
       {/* THREE-COLUMN DESKTOP LAYOUT (Universal Nav + History Sidebar + Chat Workspace) */}
-      <div className="flex-1 min-h-0 flex gap-3 relative overflow-hidden h-full">
+      <div className="flex-1 min-h-0 flex gap-3 relative overflow-hidden">
         {/* SIDEBAR 2: Dedicated AI Assistant Conversation History Sidebar */}
         <ChatHistorySidebar
           conversations={conversations}
@@ -505,7 +602,7 @@ export const ChatPage = () => {
         />
 
         {/* CENTRAL CHAT WORKSPACE (Static in place; only inner messages area scrolls) */}
-        <div className="flex-1 min-w-0 min-h-0 bg-[#20140E]/75 backdrop-blur-2xl border border-[#E7DAD1]/12 rounded-2xl flex flex-col justify-between overflow-hidden shadow-2xl transition-all duration-200 h-full">
+        <div className="flex-1 min-w-0 min-h-0 bg-gradient-to-b from-[#342118]/70 via-[#24150F]/76 to-[#1A0E09]/82 backdrop-blur-2xl border border-[#FFDABE]/22 rounded-[22px] flex flex-col justify-between overflow-hidden shadow-[0_16px_40px_-8px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,235,220,0.18)] transition-all duration-200">
           {/* Main Feed: Welcome State OR Messages Stream */}
           <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 lg:p-8">
             {messages.length === 0 ? (
@@ -524,9 +621,9 @@ export const ChatPage = () => {
                 {/* SAMPLE INQUIRIES Section Divider with Horizontal Rules */}
                 <div className="relative my-4 sm:my-6 flex items-center justify-center w-full max-w-2xl">
                   <div className="absolute inset-0 flex items-center">
-                    <div className="w-full border-t border-[#E7DAD1]/10" />
+                    <div className="w-full border-t border-[#FFDABE]/12" />
                   </div>
-                  <div className="relative px-4 py-0.5 rounded-full bg-[#241812]/80 backdrop-blur-md border border-[#E7DAD1]/10 text-[10px] sm:text-[11px] font-mono font-bold tracking-widest text-[#A89284] uppercase shadow-xs">
+                  <div className="relative px-4 py-0.5 rounded-full bg-[#241812]/80 backdrop-blur-md border border-[#FFDABE]/15 text-[10px] sm:text-[11px] font-mono font-bold tracking-widest text-[#B6A095] uppercase shadow-xs">
                     Sample Inquiries
                   </div>
                 </div>
@@ -538,7 +635,7 @@ export const ChatPage = () => {
                     onClick={() =>
                       handleSendQuestion('What is the minimum attendance requirement for examinations?')
                     }
-                    className="p-3.5 sm:p-4 rounded-2xl bg-[#2A1B14]/65 backdrop-blur-md border border-[#E7DAD1]/10 hover:border-[#EA7957]/45 hover:bg-[#36231A]/85 transition-all duration-200 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group shadow-xs hover:shadow-lg min-h-[110px]"
+                    className="p-3.5 sm:p-4 rounded-[20px] bg-gradient-to-br from-[#42291C]/52 via-[#2C1910]/60 to-[#1E110A]/68 backdrop-blur-xl border border-[#FFDABE]/22 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,240,230,0.20)] hover:border-[#FFDABE]/38 hover:shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45),0_0_18px_rgba(234,121,87,0.12)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group min-h-[115px]"
                   >
                     <GraduationCap className="w-6 h-6 sm:w-7 sm:h-7 text-[#FCE4DA] group-hover:scale-105 transition-transform" />
                     <span className="text-xs sm:text-sm font-medium text-[#FBF8F5] leading-snug">
@@ -551,7 +648,7 @@ export const ChatPage = () => {
                     onClick={() =>
                       handleSendQuestion('Explain the 10-point relative grading scale and passing marks.')
                     }
-                    className="p-3.5 sm:p-4 rounded-2xl bg-[#2A1B14]/65 backdrop-blur-md border border-[#E7DAD1]/10 hover:border-[#EA7957]/45 hover:bg-[#36231A]/85 transition-all duration-200 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group shadow-xs hover:shadow-lg min-h-[110px]"
+                    className="p-3.5 sm:p-4 rounded-[20px] bg-gradient-to-br from-[#42291C]/52 via-[#2C1910]/60 to-[#1E110A]/68 backdrop-blur-xl border border-[#FFDABE]/22 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,240,230,0.20)] hover:border-[#FFDABE]/38 hover:shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45),0_0_18px_rgba(234,121,87,0.12)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group min-h-[115px]"
                   >
                     <BarChart3 className="w-6 h-6 sm:w-7 sm:h-7 text-[#FCE4DA] group-hover:scale-105 transition-transform" />
                     <span className="text-xs sm:text-sm font-medium text-[#FBF8F5] leading-snug">
@@ -564,7 +661,7 @@ export const ChatPage = () => {
                     onClick={() =>
                       handleSendQuestion('What are the eligibility brackets for merit-based scholarships?')
                     }
-                    className="p-3.5 sm:p-4 rounded-2xl bg-[#2A1B14]/65 backdrop-blur-md border border-[#E7DAD1]/10 hover:border-[#EA7957]/45 hover:bg-[#36231A]/85 transition-all duration-200 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group shadow-xs hover:shadow-lg min-h-[110px]"
+                    className="p-3.5 sm:p-4 rounded-[20px] bg-gradient-to-br from-[#42291C]/52 via-[#2C1910]/60 to-[#1E110A]/68 backdrop-blur-xl border border-[#FFDABE]/22 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,240,230,0.20)] hover:border-[#FFDABE]/38 hover:shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45),0_0_18px_rgba(234,121,87,0.12)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group min-h-[115px]"
                   >
                     <Layers className="w-6 h-6 sm:w-7 sm:h-7 text-[#FCE4DA] group-hover:scale-105 transition-transform" />
                     <span className="text-xs sm:text-sm font-medium text-[#FBF8F5] leading-snug">
@@ -577,7 +674,7 @@ export const ChatPage = () => {
                     onClick={() =>
                       handleSendQuestion('What is the procedure and curfew time for hostel night-out leave?')
                     }
-                    className="p-3.5 sm:p-4 rounded-2xl bg-[#2A1B14]/65 backdrop-blur-md border border-[#E7DAD1]/10 hover:border-[#EA7957]/45 hover:bg-[#36231A]/85 transition-all duration-200 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group shadow-xs hover:shadow-lg min-h-[110px]"
+                    className="p-3.5 sm:p-4 rounded-[20px] bg-gradient-to-br from-[#42291C]/52 via-[#2C1910]/60 to-[#1E110A]/68 backdrop-blur-xl border border-[#FFDABE]/22 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,240,230,0.20)] hover:border-[#FFDABE]/38 hover:shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45),0_0_18px_rgba(234,121,87,0.12)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group min-h-[115px]"
                   >
                     <Bed className="w-6 h-6 sm:w-7 sm:h-7 text-[#FCE4DA] group-hover:scale-105 transition-transform" />
                     <span className="text-xs sm:text-sm font-medium text-[#FBF8F5] leading-snug">
@@ -600,8 +697,8 @@ export const ChatPage = () => {
                       <div
                         className={`max-w-2xl rounded-2xl p-4 sm:p-5 text-sm leading-relaxed ${
                           isUser
-                            ? 'bg-[#352118]/80 backdrop-blur-md text-[#FBF8F5] border border-[#EA7957]/25 shadow-md'
-                            : 'bg-[#20140E]/80 backdrop-blur-xl border border-[#E7DAD1]/12 text-[#FBF8F5] shadow-xl'
+                            ? 'bg-gradient-to-br from-[#523122]/78 to-[#361E14]/84 backdrop-blur-md text-[#FBF8F5] border border-[#EA7957]/35 shadow-md'
+                            : 'bg-gradient-to-br from-[#382318]/70 via-[#26160F]/76 to-[#1A0D08]/82 backdrop-blur-xl border border-[#FFDABE]/20 text-[#FBF8F5] shadow-xl'
                         }`}
                       >
                         {isUser ? (
@@ -637,10 +734,20 @@ export const ChatPage = () => {
                               )}
                             </div>
 
-                            {/* Markdown Output */}
-                            <div className="prose prose-sm prose-invert max-w-none text-xs sm:text-sm text-[#FBF8F5] leading-relaxed">
-                              <ReactMarkdown>{msg.content}</ReactMarkdown>
-                            </div>
+                            {/* Markdown Output with Real-Time Stage & Streaming Cursor */}
+                            {msg.is_streaming && !msg.content ? (
+                              <div className="flex items-center gap-2 py-2 text-xs font-mono text-[#EA7957] animate-pulse">
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#EA7957]" />
+                                <span>{msg.status_stage || 'Analyzing documents...'}</span>
+                              </div>
+                            ) : (
+                              <div className="prose prose-sm prose-invert max-w-none text-xs sm:text-sm text-[#FBF8F5] leading-relaxed relative">
+                                <ReactMarkdown>{msg.content}</ReactMarkdown>
+                                {msg.is_streaming && (
+                                  <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#EA7957] animate-pulse rounded-xs align-middle" />
+                                )}
+                              </div>
+                            )}
 
                             {/* Source Citations */}
                             {msg.citations && msg.citations.length > 0 && (
@@ -727,7 +834,7 @@ export const ChatPage = () => {
                 })}
 
                 {/* Loading indicator */}
-                {loading && (
+                {loading && !messages.some((m) => m.is_streaming) && (
                   <div className="flex items-center gap-2.5 text-xs font-mono text-[#D4C2B8] bg-[#221610]/80 backdrop-blur-xl border border-[#E7DAD1]/12 p-3 rounded-xl w-fit shadow-md">
                     <Loader2 className="w-4 h-4 animate-spin text-[#EA7957]" />
                     <span>Retrieving official evidence &amp; synthesizing...</span>
@@ -740,23 +847,23 @@ export const ChatPage = () => {
           </div>
 
           {/* Docked Bottom Controls & Composer */}
-          <div className="p-3.5 border-t border-[#E7DAD1]/10 bg-[#1A110C]/80 backdrop-blur-xl space-y-2.5 shrink-0">
+          <div className="p-3.5 border-t border-[#FFDABE]/15 bg-gradient-to-b from-[#2A1910]/85 to-[#1A0E08]/92 backdrop-blur-2xl space-y-2.5 shrink-0">
             {/* Knowledge Context Selector Bar (Part 4) */}
             <div className="flex items-center justify-between text-xs flex-wrap gap-2.5 px-1">
               <div className="flex items-center gap-2 flex-wrap">
                 {/* Active Knowledge Context Display Badge */}
                 {selectedFolder ? (
-                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#291A12]/80 backdrop-blur-md border border-[#EA7957]/50 text-xs shadow-xs">
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#EA7957]/20 to-white/[0.04] backdrop-blur-md border border-[#EA7957]/50 text-xs shadow-xs">
                     <Folder className="w-3.5 h-3.5 text-[#EA7957]" />
-                    <span className="text-[#A89284] font-mono text-[11px] uppercase">Folder:</span>
+                    <span className="text-[#B6A095] font-mono text-[11px] uppercase">Folder:</span>
                     <span className="font-bold text-[#FBF8F5] max-w-[150px] truncate">{selectedFolder.name}</span>
 
                     {/* Optional Specific File Selector inside this Folder */}
                     {folderDocuments.length > 0 && (
                       <>
-                        <span className="text-[#5C4538]">/</span>
+                        <span className="text-[#FFDABE]/30">/</span>
                         {selectedFile ? (
-                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-[#20140E]/85 backdrop-blur-md border border-[#EA7957]/40 text-[#EA7957]">
+                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-white/[0.08] backdrop-blur-md border border-[#EA7957]/40 text-[#EA7957]">
                             <FileText className="w-3 h-3" />
                             <span className="font-medium text-[#FBF8F5] max-w-[130px] truncate">
                               {selectedFile.title || selectedFile.original_filename}
@@ -764,7 +871,7 @@ export const ChatPage = () => {
                             <button
                               type="button"
                               onClick={() => setSelectedFile(null)}
-                              className="p-0.5 hover:text-white rounded text-[#A89284]"
+                              className="p-0.5 hover:text-white rounded text-[#B6A095]"
                               title="Clear specific file (keep folder)"
                             >
                               <X className="w-3 h-3" />
@@ -777,7 +884,7 @@ export const ChatPage = () => {
                               const found = folderDocuments.find((d) => d.id === e.target.value);
                               setSelectedFile(found || null);
                             }}
-                            className="bg-[#1C120D]/80 backdrop-blur-md border border-[#E7DAD1]/15 rounded-lg px-2 py-0.5 text-[11px] text-[#D4C2B8] focus:outline-none cursor-pointer"
+                            className="bg-[#1C120D]/90 backdrop-blur-md border border-[#FFDABE]/18 rounded-lg px-2 py-0.5 text-[11px] text-[#DCCAC0] focus:outline-none cursor-pointer"
                           >
                             <option value="">Specific File (Optional)...</option>
                             {folderDocuments.map((doc) => (
@@ -796,23 +903,23 @@ export const ChatPage = () => {
                         setSelectedFolder(null);
                         setSelectedFile(null);
                       }}
-                      className="p-1 text-[#A89284] hover:text-white rounded ml-0.5"
+                      className="p-1 text-[#B6A095] hover:text-white rounded ml-0.5"
                       title="Clear folder selection (Return to automatic search)"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 ) : selectedFile ? (
-                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#291A12]/80 backdrop-blur-md border border-[#EA7957]/50 text-xs shadow-xs">
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#EA7957]/20 to-white/[0.04] backdrop-blur-md border border-[#EA7957]/50 text-xs shadow-xs">
                     <FileText className="w-3.5 h-3.5 text-[#EA7957]" />
-                    <span className="text-[#A89284] font-mono text-[11px] uppercase">File:</span>
+                    <span className="text-[#B6A095] font-mono text-[11px] uppercase">File:</span>
                     <span className="font-bold text-[#FBF8F5] max-w-[180px] truncate">
                       {selectedFile.title || selectedFile.original_filename}
                     </span>
                     <button
                       type="button"
                       onClick={() => setSelectedFile(null)}
-                      className="p-1 text-[#A89284] hover:text-white rounded ml-0.5"
+                      className="p-1 text-[#B6A095] hover:text-white rounded ml-0.5"
                       title="Clear file"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -820,12 +927,12 @@ export const ChatPage = () => {
                   </div>
                 ) : (
                   /* MODE 3: Automatic / Nothing Selected */
-                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#1C120D]/75 backdrop-blur-md border border-[#E7DAD1]/10 text-xs shadow-xs">
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/[0.05] backdrop-blur-md border border-[#FFDABE]/15 text-xs shadow-xs">
                     <Sparkles className="w-3.5 h-3.5 text-[#76C893]" />
-                    <span className="text-[#D4C2B8] font-medium text-xs">
+                    <span className="text-[#DCCAC0] font-medium text-xs">
                       Searching across all your documents
                     </span>
-                    <span className="text-[10px] text-[#8C7669] font-mono hidden sm:inline">
+                    <span className="text-[10px] text-[#B6A095] font-mono hidden sm:inline">
                       (Semantic Auto-Selection)
                     </span>
                   </div>
@@ -836,17 +943,17 @@ export const ChatPage = () => {
                   <button
                     type="button"
                     onClick={() => setIsFolderPickerOpen(!isFolderPickerOpen)}
-                    className="px-3 py-1.5 rounded-lg bg-[#2A1A12]/80 backdrop-blur-md hover:bg-[#382319]/90 border border-[#E7DAD1]/15 text-[#F5ECE5] text-xs font-mono font-semibold uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-xl bg-white/[0.06] backdrop-blur-md hover:bg-white/[0.1] border border-[#FFDABE]/18 text-[#F5ECE5] text-xs font-mono font-semibold uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
                   >
                     <Folder className="w-3.5 h-3.5 text-[#EA7957]" />
                     <span>{selectedFolder ? 'Change Folder' : 'Choose Folder'}</span>
-                    <ChevronDown className="w-3 h-3 text-[#A89284]" />
+                    <ChevronDown className="w-3 h-3 text-[#B6A095]" />
                   </button>
 
                   {/* Dropdown Menu */}
                   {isFolderPickerOpen && (
-                    <div className="absolute left-0 bottom-full mb-2 w-72 bg-[#1A110C]/95 backdrop-blur-2xl border border-[#E7DAD1]/16 rounded-xl shadow-2xl z-50 overflow-hidden py-1 divide-y divide-[#E7DAD1]/10">
-                      <div className="p-2.5 bg-[#251812]/80 backdrop-blur-md flex items-center justify-between">
+                    <div className="absolute left-0 bottom-full mb-2 w-72 bg-[#1E120C]/96 backdrop-blur-2xl border border-[#FFDABE]/22 rounded-xl shadow-2xl z-50 overflow-hidden py-1 divide-y divide-[#FFDABE]/10">
+                      <div className="p-2.5 bg-white/[0.05] backdrop-blur-md flex items-center justify-between">
                         <span className="text-xs font-bold text-[#FBF8F5] font-mono uppercase tracking-wider flex items-center gap-1.5">
                           <Folder className="w-3.5 h-3.5 text-[#EA7957]" />
                           Select Target Folder / Scope
@@ -854,7 +961,7 @@ export const ChatPage = () => {
                         <button
                           type="button"
                           onClick={() => setIsFolderPickerOpen(false)}
-                          className="text-[#8C7669] hover:text-white p-0.5"
+                          className="text-[#B6A095] hover:text-white p-0.5"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -872,7 +979,7 @@ export const ChatPage = () => {
                           className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between transition-colors ${
                             !selectedFolder && !selectedFile
                               ? 'bg-[#EA7957]/20 border border-[#EA7957]/40 text-[#EA7957] font-bold'
-                              : 'text-[#D4C2B8] hover:bg-[#2C1D16]/70'
+                              : 'text-[#DCCAC0] hover:bg-white/[0.08]'
                           }`}
                         >
                           <div className="flex items-center gap-2">
@@ -884,7 +991,7 @@ export const ChatPage = () => {
 
                         {/* Custom Folders */}
                         {folders.length === 0 ? (
-                          <div className="p-3 text-center text-xs text-[#8C7669]">
+                          <div className="p-3 text-center text-xs text-[#B6A095]">
                             <p>No custom folders created yet.</p>
                             <button
                               type="button"
@@ -912,14 +1019,14 @@ export const ChatPage = () => {
                                 className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between transition-colors ${
                                   isSelected
                                     ? 'bg-[#EA7957]/20 border border-[#EA7957]/40 text-[#EA7957] font-bold'
-                                    : 'text-[#D4C2B8] hover:bg-[#2C1D16]/70'
+                                    : 'text-[#DCCAC0] hover:bg-white/[0.08]'
                                 }`}
                               >
                                 <div className="flex items-center gap-2 truncate">
                                   <Folder className="w-3.5 h-3.5 text-[#EA7957] shrink-0" />
                                   <span className="truncate">{f.name}</span>
                                 </div>
-                                <span className="text-[10px] font-mono text-[#8C7669] shrink-0 ml-2">
+                                <span className="text-[10px] font-mono text-[#B6A095] shrink-0 ml-2">
                                   {f.documents_count || 0} docs
                                 </span>
                               </button>
@@ -936,10 +1043,10 @@ export const ChatPage = () => {
               <button
                 type="button"
                 onClick={handleToggleVoice}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm ${
+                className={`px-3 py-1.5 rounded-xl border text-xs font-mono font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm ${
                   isListening
                     ? 'bg-[#EA7957] text-white border-[#EA7957] shadow-lg shadow-[#EA7957]/30 animate-pulse'
-                    : 'bg-[#2A1A12]/80 backdrop-blur-md border-[#E7DAD1]/15 text-[#F5ECE5] hover:bg-[#382319]/90'
+                    : 'bg-white/[0.06] backdrop-blur-md border-[#FFDABE]/18 text-[#F5ECE5] hover:bg-white/[0.1]'
                 }`}
                 title="Voice input (speech recognition)"
               >
@@ -949,7 +1056,7 @@ export const ChatPage = () => {
             </div>
 
             {/* Input Composer Box */}
-            <div className="flex items-center gap-2 bg-[#160E09]/80 backdrop-blur-xl border border-[#E7DAD1]/15 rounded-xl px-4 py-2.5 focus-within:border-[#EA7957]/70 focus-within:shadow-[0_0_15px_rgba(234,121,87,0.15)] transition-all">
+            <div className="flex items-center gap-2 bg-[#160D08]/88 backdrop-blur-xl border border-[#FFDABE]/20 rounded-2xl px-4 py-2.5 focus-within:border-[#EA7957] focus-within:ring-1 focus-within:ring-[#EA7957]/30 focus-within:shadow-[0_0_18px_rgba(234,121,87,0.2)] transition-all">
               <textarea
                 ref={textareaRef}
                 value={inputQuery}
@@ -962,17 +1069,28 @@ export const ChatPage = () => {
                 }}
                 placeholder="Ask anything about college regulations, attendance, fees, exams... (Enter to send)"
                 rows={1}
-                className="w-full py-1 text-sm bg-transparent border-none text-[#FBF8F5] focus:outline-none resize-none placeholder:text-[#8C7669] leading-relaxed"
+                className="w-full py-1 text-sm bg-transparent border-none text-[#FBF8F5] focus:outline-none resize-none placeholder:text-[#B6A095] leading-relaxed"
               />
 
-              <button
-                onClick={() => handleSendQuestion()}
-                disabled={!inputQuery.trim() || loading}
-                className="p-2 rounded-xl bg-[#2A1A12]/80 backdrop-blur-md hover:bg-[#EA7957] text-[#EA7957] hover:text-white border border-[#E7DAD1]/15 hover:border-[#EA7957] transition-all disabled:opacity-40 cursor-pointer shadow-sm shrink-0 flex items-center justify-center"
-                title="Send inquiry"
-              >
-                <Send className="w-4 h-4" />
-              </button>
+              {loading ? (
+                <button
+                  type="button"
+                  onClick={handleStopGeneration}
+                  className="p-2 rounded-xl bg-[#B83E26] hover:bg-[#D4482D] text-white border border-white/25 shadow-[0_4px_16px_rgba(184,62,38,0.4)] transition-all cursor-pointer shrink-0 flex items-center justify-center"
+                  title="Stop generation"
+                >
+                  <div className="w-3.5 h-3.5 bg-white rounded-xs" />
+                </button>
+              ) : (
+                <button
+                  onClick={() => handleSendQuestion()}
+                  disabled={!inputQuery.trim() || loading}
+                  className="p-2 rounded-xl bg-gradient-to-r from-[#EA7957] to-[#D46A48] hover:from-[#F58D68] hover:to-[#EA7957] text-white border border-white/25 shadow-[0_4px_16px_rgba(234,121,87,0.35),inset_0_1px_0_rgba(255,255,255,0.3)] transition-all disabled:opacity-40 cursor-pointer shrink-0 flex items-center justify-center"
+                  title="Send inquiry"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
         </div>

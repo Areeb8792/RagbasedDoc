@@ -10,6 +10,7 @@
 **/.env.*
 !.env.example
 !**/.env.example
+!deploy/aws/runtime.env
 *.pem
 *.key
 *.pkcs12
@@ -100,3 +101,11 @@ Thumbs.db
 user_prompt_morpheus.txt
 *.tmp
 *.bak
+*.save
+*.dump
+.neon
+backups/
+backend/backups/
+releases/
+application.env*
+

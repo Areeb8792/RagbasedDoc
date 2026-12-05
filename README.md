@@ -31,17 +31,17 @@ Instead of generic chatbot hallucination, Morpheus enforces strict institutional
 | **Routing & State** | React Router v7, React Context | Role-based routing, authentication, and state management |
 | **Charts & Metrics** | Recharts | Administrative analytics, query volume, and accuracy metrics |
 | **Icons & UI Extras** | Lucide React, React Hot Toast | Academic icons, accessible modal dialogs, real-time notifications |
-| **Backend Framework** | Python 3.12 + Django 6.0 | Business logic, document ingestion, and chat processing |
-| **API Architecture** | Django REST Framework 3.15+ | Versioned RESTful API endpoints (`/api/v1/`) |
-| **Authentication** | Django REST SimpleJWT (HS256) | Stateless JWT access/refresh token rotation and RBAC |
+| **Backend Framework** | Python 3.12 + Django 6.1 | Business logic, document ingestion, and chat processing |
+| **API Architecture** | Django REST Framework 3.18+ | Versioned RESTful API endpoints (`/api/v1/`) |
+| **Authentication** | Django REST SimpleJWT (HS256) | Stateless JWT access/refresh tokens, email OTP verification, RBAC |
 | **API Documentation** | drf-spectacular (OpenAPI 3.0) | Interactive Swagger UI and ReDoc documentation |
-| **Relational & Vector DB**| PostgreSQL 16 + pgvector | Relational schema with 384-dimensional cosine vector indexing |
+| **Relational & Vector DB**| Neon PostgreSQL 18.7 + `pgvector` 0.8.7 | Serverless PostgreSQL with 384-d cosine vector similarity search |
 | **Offline DB Fallback** | SQLite + NumPy | Automatic local vector fallback for offline development |
 | **Embedding Model** | `sentence-transformers/all-MiniLM-L6-v2` | Fast 384-dimensional local dense semantic embeddings |
-| **LLM Generation** | Google Gemini API (`google-genai` SDK) | Grounded natural language response generation and restyling |
+| **LLM Generation** | Google Gemini API (`gemini-3.1-flash-lite`) | Grounded natural language response generation and restyling |
 | **Document Processing** | PyMuPDF (fitz), python-docx, python-pptx | Text and layout extraction from PDF, DOCX, PPTX, and TXT |
-| **Email Testing Service**| Testmail.app JSON API | Automated email testing client for transactional message inspection |
-| **Containerization** | Docker & Docker Compose | Multi-service orchestration (Postgres, Backend, Nginx Frontend) |
+| **Email & OTP Service** | Resend HTTPS API (`mail.morpheus.weareeb.tech`) | Transactional 6-digit HMAC-SHA256 email OTP verification (SMTP fallback supported) |
+| **Production Hosting** | AWS EC2 (`ap-southeast-1`, Ubuntu 24.04) + Nginx + Gunicorn + Certbot | Reverse proxy, HTTPS TLS termination, systemd service, EBS media storage |
 
 ---
 
@@ -324,3 +324,87 @@ RUN_TESTMAIL_INTEGRATION=1 python manage.py test tests.test_email_integration.Te
 - **Role-Based Access Control (RBAC):** Admin endpoints (`/api/v1/admin/*`, document uploads, folder creation) require admin permissions; student access is strictly scoped.
 - **Document Isolation & Privacy:** Chat transcripts, saved answers, and user profiles are isolated per user.
 - **Sanitized Embeddings & Logging:** Sensitive credentials and keys are masked in application logs and test fixtures.
+
+---
+
+## 12. Production AWS EC2 & Neon Operations
+
+Morpheus is deployed in production at **https://morpheus.weareeb.tech** (`ap-southeast-1`, `t3.small`, Ubuntu 24.04 LTS, `13.215.85.186`):
+- **Nginx (`nginx.service`)**: Serves the compiled React/Vite SPA (`/opt/morpheus/current/frontend/dist`), enforces HTTP → HTTPS `301` redirect with Let's Encrypt TLS, blocks direct `/media/` access, and proxies `/api/` and `/static/` to Gunicorn (`127.0.0.1:8000`).
+- **Application Server (`morpheus.service`)**: 1 Gunicorn sync worker running `wsgi_ec2:application` under `settings_ec2`, warming `sentence-transformers/all-MiniLM-L6-v2` offline from `/var/lib/morpheus/models` (`HF_HOME=/var/lib/morpheus/models`, `HF_HUB_OFFLINE=1`).
+- **Database & Storage**: Neon PostgreSQL 18.7 (`pgvector 0.8.7`, pooled `DATABASE_URL` with `sslmode=verify-full` & `channel_binding=require`) and persistent encrypted EBS storage at `/var/lib/morpheus/media`.
+- **Transactional Email**: Resend HTTPS API using verified sending domain `mail.morpheus.weareeb.tech`.
+
+### Updating Morpheus After Local Code Changes
+
+Use the reusable deployment script [deploy/aws/deploy.sh](deploy/aws/deploy.sh) (which orchestrates `stage-release.sh`, `stage-on-host.sh`, and `activate-release.sh` on EC2):
+
+```bash
+# 1. Validate local checkout, SSH access, EC2 state, and candidate build without restarting live service
+./deploy/aws/deploy.sh --dry-run
+
+# 2. Deploy code changes (builds frontend, stages release, verifies zero pending migrations, activates atomically, verifies HTTPS)
+./deploy/aws/deploy.sh
+
+# 3. If new Django migrations were added, review migrate --plan during dry-run, back up Neon first, then deploy with:
+./deploy/aws/deploy.sh --migrate
+
+# 4. Check current active release, staged releases, systemd status, and HTTPS health
+./deploy/aws/deploy.sh --status
+
+# 5. Roll back immediately to the previous staged release (or specify a 40-char revision hash)
+./deploy/aws/deploy.sh --rollback
+```
+
+### Backups & Disaster Recovery (Neon PostgreSQL + Media)
+
+**1. Neon PostgreSQL Backups & Point-in-Time Recovery:**
+```bash
+# Create an instant Neon snapshot or branch before risky migrations (from project root)
+neon branches create --name pre-upgrade-$(date +%Y%m%d) --parent production
+
+# Logical PostgreSQL backup using DATABASE_URL_UNPOOLED (store outside Git, chmod 600)
+pg_dump -Fc --no-owner --no-acl -d "$DATABASE_URL_UNPOOLED" -f morpheus_neon_$(date +%Y%m%d_%H%M%S).dump
+
+# Restore into a target Neon branch / database
+pg_restore --clean --if-exists --no-owner --no-acl -d "$TARGET_DATABASE_URL_UNPOOLED" morpheus_neon_YYYYMMDD_HHMMSS.dump
+```
+
+**2. Uploaded Document Storage (`/var/lib/morpheus/media` on EC2):**
+```bash
+# Back up EC2 uploaded documents locally (preserving directory structure)
+ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo tar -C /var/lib/morpheus/media -czf - ." > morpheus-media-$(date +%Y%m%d).tar.gz
+chmod 600 morpheus-media-*.tar.gz
+
+# Restore uploaded documents onto EC2
+ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo tar -xzf - -C /var/lib/morpheus/media && sudo chown -R morpheus:morpheus /var/lib/morpheus/media" < morpheus-media-YYYYMMDD.tar.gz
+```
+
+### Server Administration, Logs, SSL & Troubleshooting
+
+- **Django Management Commands (`morpheus-manage`)**: Always use the production wrapper `/usr/local/sbin/morpheus-manage` on EC2 so `settings_ec2`, `/etc/morpheus/runtime.env`, `HF_HOME`, `HF_HUB_OFFLINE=1`, and `MEDIA_ROOT` are inherited automatically:
+  ```bash
+  ssh -4 -t -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo morpheus-manage changepassword admin"
+  ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo morpheus-manage check"
+  ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo morpheus-manage migrate --check"
+  ```
+- **Service Restart & Status**:
+  ```bash
+  sudo systemctl status morpheus nginx certbot.timer
+  sudo systemctl restart morpheus
+  ```
+- **Logs**:
+  ```bash
+  sudo journalctl --namespace=morpheus -u morpheus -n 100 --no-pager
+  sudo journalctl --namespace=morpheus -u morpheus -f
+  sudo tail -n 100 /var/log/nginx/error.log
+  ```
+- **SSL Certificate Renewal**:
+  ```bash
+  sudo certbot certificates
+  sudo certbot renew --cert-name morpheus.weareeb.tech --dry-run --no-random-sleep-on-renew
+  ```
+- **Common Troubleshooting**:
+  - *SSH connection timed out*: Security group `sg-01fc3110c590a5bad` restricts TCP `22` by IPv4 address. Check your current IP (`curl -4 https://checkip.amazonaws.com`) and update the inbound SSH rule in EC2.
+  - *`PermissionError` on HuggingFace/SentenceTransformer*: Do not invoke `manage.py` directly from `/home/ubuntu` without `runtime.env`; use `sudo morpheus-manage <command>`.
+  - *Neon `pg_stat_ssl` vs TLS*: Neon terminates client TLS at its cloud proxy (`pgconn.ssl_in_use=True` with `sslmode=verify-full` and `channel_binding=require`), while `pg_stat_ssl` inside the compute pod reports `False`.

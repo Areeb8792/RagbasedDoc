@@ -6,6 +6,21 @@ export const authService = {
     return response.data;
   },
 
+  async verifyEmail({ challenge_id, email, otp }) {
+    const response = await api.post('/auth/verify-email/', { challenge_id, email, otp });
+    if (response.data.tokens) {
+      localStorage.setItem('access_token', response.data.tokens.access);
+      localStorage.setItem('refresh_token', response.data.tokens.refresh);
+      localStorage.setItem('user', JSON.stringify(response.data.user));
+    }
+    return response.data;
+  },
+
+  async resendOtp({ challenge_id, email }) {
+    const response = await api.post('/auth/resend-otp/', { challenge_id, email });
+    return response.data;
+  },
+
   async login(username, password) {
     const response = await api.post('/auth/login/', { username, password });
     if (response.data.tokens) {

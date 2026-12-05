@@ -1,24 +1,34 @@
+import time
 import logging
+import concurrent.futures
 import numpy as np
 from datetime import date
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from django.conf import settings
+from django.db import connections
 from django.db.models import Q
 from documents.models import Document, DocumentChunk
 from .embeddings import embedding_service
+from .cache_service import cache_service
 
 logger = logging.getLogger(__name__)
 
 class HybridRetriever:
     """
-    Combines dense semantic vector retrieval (pgvector / cosine similarity)
-    with sparse lexical keyword search using Reciprocal Rank Fusion (RRF).
-    Enforces document visibility, freshness, and status constraints.
+    High-Performance Hybrid Retrieval Engine:
+    - Dense semantic vector search (pgvector / Cosine similarity)
+    - Sparse lexical keyword search (optimized token matching)
+    - Reciprocal Rank Fusion (RRF) rank aggregation
+    - Concurrent thread-pool execution for dense + sparse retrieval
+    - Thread-safe DB connection handling
+    - Multilevel retrieval caching with O(1) version invalidation
+    - Graceful degraded keyword mode if embedding service is unavailable
     """
 
     def __init__(self, top_k: int = None, min_similarity: float = None):
-        self.top_k = top_k or getattr(settings, 'RAG_TOP_K', 5)
-        self.min_similarity = min_similarity or getattr(settings, 'RAG_SIMILARITY_THRESHOLD', 0.28)
+        self.top_k = top_k or getattr(settings, 'RAG_TOP_K', 6)
+        self.min_similarity = min_similarity or getattr(settings, 'RAG_SIMILARITY_THRESHOLD', 0.25)
+        self.last_metrics = {}
 
     def get_pending_document_titles(
         self,
@@ -57,12 +67,37 @@ class HybridRetriever:
         collection_id: str = None,
         document_id: str = None
     ) -> List[Dict[str, Any]]:
+        t_start = time.perf_counter()
         if not query or not query.strip():
             return []
 
+        user_id = str(user.id) if (user and user.is_authenticated) else None
+
+        # 1. Retrieval Cache Check (Instant O(1) retrieval for repeated scoped questions)
+        cache_key = cache_service.make_retrieval_key(
+            query=query,
+            user_id=user_id,
+            scope=scope,
+            collection_id=collection_id,
+            document_id=document_id,
+            category_filter=category_filter
+        )
+        cached_results = cache_service.get_cached_retrieval(cache_key)
+        if cached_results is not None:
+            retrieval_ms = round((time.perf_counter() - t_start) * 1000, 2)
+            self.last_metrics = {
+                'retrieval_time_ms': retrieval_ms,
+                'cache_hit': True,
+                'dense_time_ms': 0.0,
+                'sparse_time_ms': 0.0,
+                'fusion_time_ms': 0.0,
+            }
+            logger.info(f"[RAG-RETRIEVER] Cache HIT ({retrieval_ms}ms) for query='{query[:40]}' -> {len(cached_results)} chunks")
+            return cached_results
+
         logger.info(f"[RAG-RETRIEVER] Query: '{query[:60]}' | User: {user} | Scope: {scope} | Collection: {collection_id} | Document: {document_id}")
 
-        # 1. Base Document Queryset with strict access and isolation rules
+        # 2. Base Document Queryset with strict access and isolation rules
         today = date.today()
         base_qs = Document.objects.filter(
             document_status='indexed'
@@ -71,15 +106,13 @@ class HybridRetriever:
         )
 
         if document_id:
-            # Query strictly isolated to a single document
             if user and user.is_authenticated:
                 doc_qs = base_qs.filter(id=document_id).filter(
-                    Q(visibility='published') | Q(uploaded_by=user)
+                    Q(visibility='published', is_personal=False) | Q(uploaded_by=user)
                 )
             else:
-                doc_qs = base_qs.filter(id=document_id, visibility='published')
+                doc_qs = base_qs.filter(id=document_id, visibility='published', is_personal=False)
         elif collection_id:
-            # Strict collection isolation: only retrieve chunks from this collection
             if user and user.is_authenticated:
                 doc_qs = base_qs.filter(
                     is_personal=True,
@@ -89,7 +122,6 @@ class HybridRetriever:
             else:
                 doc_qs = Document.objects.none()
         elif scope == 'personal_all':
-            # Retrieve from all personal documents of the user
             if user and user.is_authenticated:
                 doc_qs = base_qs.filter(
                     is_personal=True,
@@ -98,16 +130,14 @@ class HybridRetriever:
             else:
                 doc_qs = Document.objects.none()
         elif scope == 'institutional':
-            # Retrieve strictly from official published institutional documents
             doc_qs = base_qs.filter(visibility='published', is_personal=False)
         else:
-            # Hybrid / All accessible documents (institutional + user's personal documents)
             if user and user.is_authenticated:
                 doc_qs = base_qs.filter(
-                    Q(visibility='published') | Q(is_personal=True, uploaded_by=user)
+                    Q(visibility='published', is_personal=False) | Q(is_personal=True, uploaded_by=user)
                 )
             else:
-                doc_qs = base_qs.filter(visibility='published')
+                doc_qs = base_qs.filter(visibility='published', is_personal=False)
 
         if category_filter:
             doc_qs = doc_qs.filter(category=category_filter)
@@ -117,17 +147,60 @@ class HybridRetriever:
         logger.info(f"[RAG-RETRIEVER] Accessible indexed documents matching scope: {accessible_count}")
 
         if not valid_doc_ids:
-            logger.info(f"[RAG-RETRIEVER] No active indexed documents found for retrieval.")
+            logger.info("[RAG-RETRIEVER] No active indexed documents found for retrieval.")
+            self.last_metrics = {
+                'retrieval_time_ms': round((time.perf_counter() - t_start) * 1000, 2),
+                'cache_hit': False,
+                'dense_time_ms': 0.0,
+                'sparse_time_ms': 0.0,
+                'fusion_time_ms': 0.0,
+            }
             return []
 
-        # 2. Vector Semantic Search
-        vector_results = self._dense_vector_search(query, valid_doc_ids)
+        # 3. Execution: Dense Vector Search & Sparse Keyword Search
+        # In SQLite (local dev/testing), file-level locking precludes concurrent child threads.
+        # In PostgreSQL/production, parallel thread execution is safely unlocked.
+        is_sqlite = 'sqlite' in settings.DATABASES['default']['ENGINE'].lower()
+        dense_time_ms = 0.0
+        sparse_time_ms = 0.0
 
-        # 3. Keyword Lexical Search
-        keyword_results = self._sparse_keyword_search(query, valid_doc_ids)
+        if is_sqlite:
+            t0 = time.perf_counter()
+            vector_results = self._dense_vector_search(query, valid_doc_ids)
+            dense_time_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+            t1 = time.perf_counter()
+            keyword_results = self._sparse_keyword_search(query, valid_doc_ids)
+            sparse_time_ms = round((time.perf_counter() - t1) * 1000, 2)
+        else:
+            def _run_dense():
+                nonlocal dense_time_ms
+                t0 = time.perf_counter()
+                try:
+                    return self._dense_vector_search(query, valid_doc_ids)
+                finally:
+                    dense_time_ms = round((time.perf_counter() - t0) * 1000, 2)
+                    connections.close_all()
+
+            def _run_sparse():
+                nonlocal sparse_time_ms
+                t0 = time.perf_counter()
+                try:
+                    return self._sparse_keyword_search(query, valid_doc_ids)
+                finally:
+                    sparse_time_ms = round((time.perf_counter() - t0) * 1000, 2)
+                    connections.close_all()
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                future_dense = executor.submit(_run_dense)
+                future_sparse = executor.submit(_run_sparse)
+                vector_results = future_dense.result()
+                keyword_results = future_sparse.result()
 
         # 4. Reciprocal Rank Fusion (RRF)
+        t_fusion = time.perf_counter()
         fused_chunks = self._reciprocal_rank_fusion(vector_results, keyword_results)
+        fusion_time_ms = round((time.perf_counter() - t_fusion) * 1000, 2)
 
         # 5. Filter by minimum similarity and limit to top_k
         final_results = []
@@ -136,13 +209,27 @@ class HybridRetriever:
                 final_results.append(item)
 
         top_doc_names = list(dict.fromkeys([item.get('document_title', 'Unknown') for item in final_results]))
-        logger.info(f"[RAG-RETRIEVER] Retrieved {len(final_results)} relevant chunks across documents: {top_doc_names}")
+        total_retrieval_ms = round((time.perf_counter() - t_start) * 1000, 2)
+        logger.info(f"[RAG-RETRIEVER] Retrieved {len(final_results)} chunks across {top_doc_names} in {total_retrieval_ms}ms (dense: {dense_time_ms}ms, sparse: {sparse_time_ms}ms, fusion: {fusion_time_ms}ms)")
+
+        self.last_metrics = {
+            'retrieval_time_ms': total_retrieval_ms,
+            'cache_hit': False,
+            'dense_time_ms': dense_time_ms,
+            'sparse_time_ms': sparse_time_ms,
+            'fusion_time_ms': fusion_time_ms,
+        }
+
+        # Cache retrieval results (1800s TTL)
+        cache_service.set_cached_retrieval(cache_key, final_results, timeout=1800)
 
         return final_results
 
     def _dense_vector_search(self, query: str, valid_doc_ids: set) -> List[Dict[str, Any]]:
-        query_vec = embedding_service.embed_text(query)
+        query_vec = embedding_service.embed_text(query, use_cache=True)
         if not query_vec:
+            # Degraded keyword-only mode
+            logger.info("[RAG-RETRIEVER] Dense search bypassed; falling back strictly to keyword retrieval.")
             return []
 
         query_vec_np = np.array(query_vec, dtype=np.float32)
@@ -167,7 +254,7 @@ class HybridRetriever:
                     })
                 return results
             except Exception as e:
-                logger.warning(f"pgvector query fallback to python similarity: {e}")
+                logger.warning(f"[RAG-RETRIEVER] pgvector query fallback to python similarity: {e}")
 
         # Python / Numpy Cosine Similarity computation
         chunks = list(DocumentChunk.objects.filter(

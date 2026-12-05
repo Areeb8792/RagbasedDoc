@@ -42,7 +42,7 @@ class DocumentListCreateView(generics.ListCreateAPIView):
         if user.is_authenticated and user.is_admin_or_superadmin:
             return Document.objects.all().order_by('-created_at')
         # Students only see published, non-archived documents
-        return Document.objects.filter(visibility='published').exclude(document_status='archived').order_by('-created_at')
+        return Document.objects.filter(is_personal=False, visibility='published').exclude(document_status='archived').order_by('-created_at')
 
     def create(self, request, *args, **kwargs):
         upload_serializer = DocumentUploadSerializer(data=request.data, context={'request': request})
@@ -77,6 +77,13 @@ class DocumentDetailView(generics.RetrieveUpdateDestroyAPIView):
         if self.request.method in ['PUT', 'PATCH', 'DELETE']:
             return [IsAdminRole()]
         return [permissions.IsAuthenticated()]
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.is_admin_or_superadmin:
+            return Document.objects.all()
+        published = models.Q(is_personal=False, visibility='published') & ~models.Q(document_status='archived')
+        return Document.objects.filter(published | models.Q(is_personal=True, uploaded_by=user))
 
     def perform_destroy(self, instance):
         doc_id = str(instance.id)
@@ -355,7 +362,7 @@ class PersonalDocumentListCreateView(generics.ListCreateAPIView):
     def create(self, request, *args, **kwargs):
         upload_serializer = DocumentUploadSerializer(data=request.data, context={'request': request})
         upload_serializer.is_valid(raise_exception=True)
-        document = upload_serializer.save()
+        document = upload_serializer.save(is_personal=True, visibility='private')
 
         # Synchronously process document ingestion, extraction, chunking, and vector indexing
         process_success = DocumentIngestionPipeline.process_document(str(document.id))
@@ -375,6 +382,12 @@ class PersonalDocumentDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def get_queryset(self):
         return Document.objects.filter(uploaded_by=self.request.user, is_personal=True)
+
+    def perform_update(self, serializer):
+        if 'collection' in serializer.validated_data:
+            collection = serializer.validated_data.pop('collection')
+            serializer.validated_data.setdefault('collection_id', collection.pk if collection else None)
+        serializer.save(is_personal=True, visibility='private')
 
     def perform_destroy(self, instance):
         if instance.stored_file:
@@ -487,7 +500,7 @@ class DocumentDownloadView(APIView):
 
     def get(self, request, id):
         doc = get_object_or_404(Document, id=id)
-        if doc.visibility != 'published' and not request.user.is_admin_or_superadmin:
+        if (doc.is_personal or doc.visibility != 'published' or doc.document_status == 'archived') and not request.user.is_admin_or_superadmin:
             return Response({'error': 'Unauthorized file access'}, status=status.HTTP_403_FORBIDDEN)
         if not doc.stored_file:
             raise Http404("No file attached to this document.")

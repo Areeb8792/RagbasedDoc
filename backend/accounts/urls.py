@@ -1,14 +1,16 @@
 from django.urls import path
-from rest_framework_simplejwt.views import TokenRefreshView
 from .views import (
     RegisterView, LoginView, MeProfileView, ChangePasswordView,
-    AdminUserListView, AdminUserDetailView
+    AdminUserListView, AdminUserDetailView,
+    VerifyEmailView, ResendOtpView, CustomTokenRefreshView
 )
 
 urlpatterns = [
     path('register/', RegisterView.as_view(), name='auth-register'),
+    path('verify-email/', VerifyEmailView.as_view(), name='auth-verify-email'),
+    path('resend-otp/', ResendOtpView.as_view(), name='auth-resend-otp'),
     path('login/', LoginView.as_view(), name='auth-login'),
-    path('refresh/', TokenRefreshView.as_view(), name='auth-refresh'),
+    path('refresh/', CustomTokenRefreshView.as_view(), name='auth-refresh'),
     path('me/', MeProfileView.as_view(), name='auth-me'),
     path('change-password/', ChangePasswordView.as_view(), name='auth-change-password'),
 

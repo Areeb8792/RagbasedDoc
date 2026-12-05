@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $EUID -ne 0 ]]; then
+    exec sudo /usr/local/sbin/morpheus-manage "$@"
+fi
+
+current=/opt/morpheus/current
+[[ -x "$current/venv/bin/python" && -f "$current/backend/manage.py" ]] || {
+    echo "Active Morpheus release not found at $current." >&2
+    exit 1
+}
+
+set -a
+. /etc/morpheus/runtime.env
+set +a
+
+cd "$current/backend"
+exec sudo -u morpheus -- env \
+    HOME="${HOME:-/var/lib/morpheus}" \
+    DJANGO_SETTINGS_MODULE="${DJANGO_SETTINGS_MODULE:-settings_ec2}" \
+    DEBUG="${DEBUG:-False}" \
+    HF_HOME="${HF_HOME:-/var/lib/morpheus/models}" \
+    HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}" \
+    MEDIA_ROOT="${MEDIA_ROOT:-/var/lib/morpheus/media}" \
+    OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}" \
+    MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}" \
+    OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" \
+    TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    "$current/venv/bin/python" "$current/backend/manage.py" "$@"

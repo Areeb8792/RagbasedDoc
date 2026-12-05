@@ -76,3 +76,15 @@ class DocumentPipelineTests(APITestCase):
         res = self.client.delete(detail_url)
         self.assertEqual(res.status_code, status.HTTP_204_NO_CONTENT)
         self.assertEqual(DocumentChunk.objects.filter(document_id=doc.id).count(), 0)
+
+    def test_document_detail_respects_private_ownership(self):
+        document = Document.objects.create(title='Private notes', is_personal=True,
+                                           visibility='private', uploaded_by=self.student)
+        url = reverse('document-detail', kwargs={'id': document.pk})
+        reader = User.objects.create_user(username='reader', email='reader@example.org')
+        self.client.force_authenticate(user=reader)
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
+        self.client.force_authenticate(user=self.student)
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_200_OK)
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_200_OK)

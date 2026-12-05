@@ -1,0 +1,30 @@
+[Unit]
+Description=Morpheus production API
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=morpheus
+Group=morpheus
+WorkingDirectory=/opt/morpheus/current/backend
+EnvironmentFile=/etc/morpheus/runtime.env
+Environment=HF_HUB_OFFLINE=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/morpheus/current/venv/bin/gunicorn --chdir /opt/morpheus/current/backend --workers 1 --worker-class sync --bind 127.0.0.1:8000 --timeout 300 wsgi_ec2:application
+Restart=always
+RestartSec=8
+TimeoutStopSec=320
+UMask=0027
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/morpheus
+NoNewPrivileges=true
+StandardOutput=journal
+StandardError=journal
+LogNamespace=morpheus
+
+[Install]
+WantedBy=multi-user.target
