@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on the SSH-authorized workstation with the reviewed Morpheus working tree.
+# Run on the SSH-authorized (or SSM-authorized) workstation with the reviewed Morpheus working tree.
 set -euo pipefail
 umask 022
 [[ $# == 1 || ( $# == 2 && $2 == --build-only ) ]] || { echo "Usage: $0 CHECKOUT [--build-only]" >&2; exit 2; }
@@ -42,10 +42,32 @@ if [[ ${2:-} == --build-only ]]; then
     echo "Local candidate: $kit/releases/$rev.tar.gz"
     exit
 fi
-host=ubuntu@13.215.85.186
-ssh_opts=(-F /dev/null -o StrictHostKeyChecking=yes -4 -i "$HOME/Downloads/morpheus.pem" -o BatchMode=yes -o ConnectTimeout=10)
+
+instance_id="i-03790b9801357020b"
+region="${MORPHEUS_AWS_REGION:-ap-southeast-1}"
+transport="${MORPHEUS_TRANSPORT:-auto}"
+ssh_key="${MORPHEUS_SSH_KEY:-$HOME/Downloads/morpheus.pem}"
+aws_bin="${MORPHEUS_AWS_BIN:-$(command -v aws || echo "$HOME/.local/bin/aws")}"
+
+use_ssm=false
+if [[ "$transport" == "ssm" ]]; then
+    use_ssm=true
+elif [[ "$transport" == "auto" && -x "$aws_bin" ]] && command -v session-manager-plugin >/dev/null 2>&1; then
+    if [[ "$( "$aws_bin" ssm describe-instance-information --region "$region" --filters "Key=InstanceIds,Values=$instance_id" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true )" == "Online" ]]; then
+        use_ssm=true
+    fi
+fi
+
+if [[ "$use_ssm" == true ]]; then
+    host="ubuntu@$instance_id"
+    ssh_opts=(-F /dev/null -o StrictHostKeyChecking=accept-new -i "$ssh_key" -o BatchMode=yes -o ConnectTimeout=15 -o "ProxyCommand=$aws_bin ssm start-session --region $region --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p")
+else
+    host="ubuntu@13.215.85.186"
+    ssh_opts=(-F /dev/null -o StrictHostKeyChecking=yes -4 -i "$ssh_key" -o BatchMode=yes -o ConnectTimeout=10)
+fi
+
 # Check identity before transferring source.
-ssh "${ssh_opts[@]}" "$host" 'test "$(cat /sys/devices/virtual/dmi/id/board_asset_tag)" = i-03790b9801357020b'
+ssh "${ssh_opts[@]}" "$host" "test \"\$(cat /sys/devices/virtual/dmi/id/board_asset_tag)\" = $instance_id"
 remote=$(ssh "${ssh_opts[@]}" "$host" 'mktemp -d /tmp/morpheus-release.XXXXXXXX')
 [[ $remote =~ ^/tmp/morpheus-release\.[[:alnum:]]+$ ]]
 tar -C "$tmp/bundle" -cf - . | ssh "${ssh_opts[@]}" "$host" "tar -xf - -C '$remote'"

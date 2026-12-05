@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Safe, repeatable deployment & rollback wrapper for Morpheus on AWS EC2.
+# Supports both direct SSH and AWS SSM Session Manager (MORPHEUS_TRANSPORT=auto|ssh|ssm).
 # Reuses stage-release.sh, stage-on-host.sh, and activate-release.sh.
 set -euo pipefail
 
@@ -10,8 +11,13 @@ Usage:
   deploy.sh --rollback [REVISION]
   deploy.sh --status
 
+Environment:
+  MORPHEUS_TRANSPORT=auto|ssh|ssm   Transport selection (default: auto; prefers SSM when Online)
+  MORPHEUS_AWS_REGION=ap-southeast-1
+  MORPHEUS_SSH_KEY=$HOME/Downloads/morpheus.pem
+
 Options:
-  --dry-run          Validate repo, SSH, EC2 state, and build local archive without touching EC2.
+  --dry-run          Validate repo, SSH/SSM, EC2 state, and build local archive without touching EC2.
   --migrate          Apply pending Django migrations on the staged release before activation.
   --rollback [REV]   Switch /opt/morpheus/current back to REVISION (or latest other staged release).
   --status           Inspect active release, staged releases, systemd status, and HTTPS health.
@@ -21,11 +27,12 @@ EOF
 
 KIT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_DIR=$(git -C "$KIT_DIR" rev-parse --show-toplevel 2>/dev/null || printf '%s' "/home/areeb/my_personal/djangoProject")
-HOST="ubuntu@13.215.85.186"
 INSTANCE_ID="i-03790b9801357020b"
+REGION="${MORPHEUS_AWS_REGION:-ap-southeast-1}"
+TRANSPORT="${MORPHEUS_TRANSPORT:-auto}"
 DOMAIN="morpheus.weareeb.tech"
 SSH_KEY="${MORPHEUS_SSH_KEY:-$HOME/Downloads/morpheus.pem}"
-SSH_OPTS=(-F /dev/null -o StrictHostKeyChecking=yes -4 -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10)
+AWS_BIN="${MORPHEUS_AWS_BIN:-$(command -v aws || echo "$HOME/.local/bin/aws")}"
 
 MODE="deploy"
 DO_MIGRATE=false
@@ -68,7 +75,27 @@ done
 [[ -f "$SSH_KEY" ]] || { echo "Missing SSH key: $SSH_KEY" >&2; exit 1; }
 [[ -x "$KIT_DIR/stage-release.sh" ]] || { echo "Missing executable $KIT_DIR/stage-release.sh" >&2; exit 1; }
 
+USE_SSM=false
+if [[ "$TRANSPORT" == "ssm" ]]; then
+    USE_SSM=true
+elif [[ "$TRANSPORT" == "auto" && -x "$AWS_BIN" ]] && command -v session-manager-plugin >/dev/null 2>&1; then
+    if [[ "$( "$AWS_BIN" ssm describe-instance-information --region "$REGION" --filters "Key=InstanceIds,Values=$INSTANCE_ID" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true )" == "Online" ]]; then
+        USE_SSM=true
+    fi
+fi
+
+if [[ "$USE_SSM" == true ]]; then
+    HOST="ubuntu@$INSTANCE_ID"
+    SSH_OPTS=(-F /dev/null -o StrictHostKeyChecking=accept-new -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15 -o "ProxyCommand=$AWS_BIN ssm start-session --region $REGION --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p")
+    ACTIVE_TRANSPORT="ssm"
+else
+    HOST="ubuntu@13.215.85.186"
+    SSH_OPTS=(-F /dev/null -o StrictHostKeyChecking=yes -4 -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10)
+    ACTIVE_TRANSPORT="ssh"
+fi
+
 check_ec2_identity() {
+    echo "Connecting via $ACTIVE_TRANSPORT ($HOST)..."
     ssh "${SSH_OPTS[@]}" "$HOST" "test \"\$(cat /sys/devices/virtual/dmi/id/board_asset_tag)\" = $INSTANCE_ID"
 }
 
@@ -131,7 +158,7 @@ if [[ "$MODE" == "dry-run" ]]; then
     check_ec2_identity
     echo "EC2 host identity verified ($INSTANCE_ID)."
     echo "Active EC2 release: $(get_active_rev)"
-    "$KIT_DIR/stage-release.sh" "$REPO_DIR" --build-only
+    MORPHEUS_TRANSPORT="$ACTIVE_TRANSPORT" "$KIT_DIR/stage-release.sh" "$REPO_DIR" --build-only
     ssh "${SSH_OPTS[@]}" "$HOST" '
         sudo morpheus-manage check
         sudo morpheus-manage migrate --check || echo "Pending migrations detected."
@@ -148,7 +175,7 @@ check_ec2_identity
 prev_rev=$(get_active_rev)
 echo "Current active release: ${prev_rev:-<none>}"
 
-stage_out=$("$KIT_DIR/stage-release.sh" "$REPO_DIR" | tee /dev/stderr)
+stage_out=$(MORPHEUS_TRANSPORT="$ACTIVE_TRANSPORT" "$KIT_DIR/stage-release.sh" "$REPO_DIR" | tee /dev/stderr)
 new_rev=$(printf '%s\n' "$stage_out" | awk '/^Working-tree release: /{print $3}' | tail -n 1)
 [[ "$new_rev" =~ ^[0-9a-f]{40}$ ]] || { echo "Could not parse new release revision." >&2; exit 1; }
 

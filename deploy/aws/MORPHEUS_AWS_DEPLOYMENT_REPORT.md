@@ -25,8 +25,10 @@
   - Re-verified live HTTPS stack (`https://morpheus.weareeb.tech`), Neon `pgvector` `0.8.7`, Resend OTP delivery (`01a245e5-57ce-73dc-97a4-87df56f32cc5`), dense + sparse + RRF RAG (`dense: 47.76ms` / `54.94ms`, zero fallback), Gemini (`gemini-3.1-flash-lite`), conversation persistence, and cleanup (`users=9`, `docs=19`, `chunks=226`, `convs=25`, `15` media files).
 - **Maintainability, Git Hygiene & Operations Documentation**:
   - Created reusable deployment & rollback wrapper `deploy.sh` (mirrored in `deploy/aws/deploy.sh` and `/home/areeb/morpheus-aws/deploy.sh`) supporting `--dry-run`, standard deploy, `--migrate`, `--status`, and `--rollback [REV]`, reusing `stage-release.sh`, `stage-on-host.sh`, and `activate-release.sh` with automatic rollback if public HTTPS health checks fail.
+  - Added AWS SSM Session Manager transport auto-detection (`MORPHEUS_TRANSPORT=auto|ssh|ssm`) to `deploy.sh` and `stage-release.sh`, installed `aws-cli/2.43.3` and `session-manager-plugin 1.2.896.0` locally in `~/.local/bin`, and configured `Host morpheus-ssm` in `~/.ssh/config` (`0600`). EC2 already runs `/snap/amazon-ssm-agent/13349/amazon-ssm-agent`; remaining Console step is attaching least-privilege IAM role `MorpheusEC2SSMRole` (`AmazonSSMManagedInstanceCore`) to `i-03790b9801357020b` and running `aws configure` locally.
   - Tracked non-secret deployment configurations under `deploy/aws/` in Git while keeping `.env`, `backend/.env`, `application.env*`, `backups/`, `releases/`, `*.pem`, `*.sqlite3`, `*.dump`, `.neon`, and `backend/media/` excluded via `.gitignore`.
-  - Updated `README.md` with the final production architecture, update workflow, Neon PostgreSQL + media backup/restore procedures, `morpheus-manage` administration, log inspection, SSL renewal, and troubleshooting.
+  - Updated `README.md` with the final production architecture, update workflow, Neon PostgreSQL + media backup/restore procedures, `morpheus-manage` administration, log inspection, SSL renewal, SSM setup, and troubleshooting.
+  - **GitHub Sync Pending Auth**: Local commit on `main` audited with zero secrets; `git push origin main` requires a valid GitHub Personal Access Token (PAT) or `gh auth login` / SSH key (GitHub rejected password auth).
 
 ## Production Go-Live & Verification, 5 December 2026
 
