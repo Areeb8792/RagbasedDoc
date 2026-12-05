@@ -27,11 +27,12 @@ if [[ ! -f "$release/DEPENDENCIES_READY" ]]; then
     }
     trap cleanup EXIT
     cp -R "$src/backend" "$src/frontend" "$release/"
-    cp "$src"/{REVISION,preflight.py,wsgi_ec2.py,settings_ec2.py,runtime.env,morpheus.service,nginx-site.conf,journald.conf} "$release/"
+    cp "$src"/{REVISION,preflight.py,wsgi_ec2.py,settings_ec2.py,runtime.env,morpheus.service,morpheus-celery.service,nginx-site.conf,nginx-ratelimit.conf,journald.conf} "$release/"
     # Use release-local settings during checks and at runtime.
     mv "$release/settings_ec2.py" "$release/wsgi_ec2.py" "$release/backend/"
     ln -s /etc/morpheus/application.env "$release/backend/.env"
     python3 -m venv "$release/venv"
+    "$release/venv/bin/pip" -q install --no-cache-dir --upgrade "pip>=26.2" "setuptools>=84.1.0"
     "$release/venv/bin/pip" -q install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
     "$release/venv/bin/pip" -q install --no-cache-dir -r "$release/backend/requirements.txt"
     "$release/venv/bin/pip" check

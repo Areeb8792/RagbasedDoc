@@ -1,32 +1,62 @@
+import html
 import logging
 import requests
-from typing import Optional, Tuple
+from typing import Tuple
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from ..models import User, EmailVerificationChallenge
 
 logger = logging.getLogger(__name__)
 
+
 class EmailDeliveryError(Exception):
     """Raised when outgoing email transmission fails through configured providers."""
     pass
 
 
-def render_otp_email_bodies(user_name: str, otp: str, expiry_minutes: int = 5) -> Tuple[str, str]:
+def render_otp_email_bodies(
+    user_name: str,
+    otp: str,
+    expiry_minutes: int = 5,
+    purpose: str = 'registration_verification'
+) -> Tuple[str, str]:
     """
     Renders the responsive, branded HTML email and matching plaintext fallback
-    incorporating Morpheus's aesthetic (ivory/slate background, coral-orange highlights,
-    dark contrasting typography, and prominent security advisories).
+    with strict HTML escaping of user-controlled display names.
     """
-    display_name = user_name.strip() if user_name and user_name.strip() else "Scholar"
+    raw_name = user_name.strip() if user_name and user_name.strip() else "Scholar"
+    safe_html_name = html.escape(raw_name, quote=True)
+    safe_otp = html.escape(str(otp), quote=True)
 
-    # Plaintext fallback
+    if purpose == 'admin_login_mfa':
+        heading = "Administrator Sign-In Verification"
+        tagline = "Privileged Access Security Challenge"
+        intro = (
+            "A sign-in attempt to the Morpheus Administrator Console was initiated with valid "
+            "credentials. Enter the single-use verification code below to complete multi-factor authentication:"
+        )
+        warning = (
+            "If you did not initiate this administrator sign-in, change your password immediately "
+            "and inspect recent audit logs."
+        )
+    else:
+        heading = "Verify your email address"
+        tagline = "Intelligent Campus Knowledge Architecture"
+        intro = (
+            "Welcome to Morpheus. Use the single-use verification code below to confirm your "
+            "academic email address and activate your account:"
+        )
+        warning = (
+            "If you did not initiate this registration, no action is needed — you can safely "
+            "ignore and delete this message."
+        )
+
     plaintext_body = f"""Morpheus — Intelligent Campus Assistant
-Email Verification
+{heading}
 
-Hello {display_name},
+Hello {raw_name},
 
-Thank you for registering with Morpheus, your evidence-first campus knowledge assistant.
+{intro}
 
 Your single-use 6-digit verification code is:
 =========================
@@ -37,20 +67,19 @@ This code will expire in {expiry_minutes} minutes.
 
 Security Notice:
 • Never share this code with anyone. Morpheus administrators will never ask for your code.
-• If you did not create an account on Morpheus, you can safely disregard this email.
+• {warning}
 
 —
-The Morpheus Engineering Team
-https://morpheus.campus.edu
+The Morpheus Security & Engineering Team
+https://morpheus.weareeb.tech
 """
 
-    # Responsive HTML template with Morpheus branding
     html_body = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Morpheus — Verify your email address</title>
+  <title>Morpheus — {html.escape(heading)}</title>
   <style>
     body {{
       margin: 0;
@@ -133,15 +162,6 @@ https://morpheus.campus.edu
       font-weight: 600;
       color: #C85A32;
       margin-top: 10px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-    }}
-    .divider {{
-      height: 1px;
-      background-color: #EFE9E4;
-      margin: 28px 0 20px 0;
     }}
     .security-notice {{
       background-color: #FDF9F6;
@@ -175,27 +195,24 @@ https://morpheus.campus.edu
     <div class="card">
       <div class="header">
         <div class="brand">MORPHEUS</div>
-        <div class="tagline">Intelligent Campus Knowledge Architecture</div>
+        <div class="tagline">{html.escape(tagline)}</div>
       </div>
       <div class="content">
-        <h1>Verify your email address</h1>
-        <p>Hello <strong>{display_name}</strong>,</p>
-        <p>Welcome to Morpheus. Use the single-use verification code below to confirm your academic email address and activate your account:</p>
-        
+        <h1>{html.escape(heading)}</h1>
+        <p>Hello <strong>{safe_html_name}</strong>,</p>
+        <p>{html.escape(intro)}</p>
         <div class="otp-container">
-          <div class="otp-box">{otp}</div>
+          <div class="otp-box">{safe_otp}</div>
           <div class="expiry">Expires in {expiry_minutes} minutes</div>
         </div>
-
         <div class="security-notice">
           <p><strong>Security Warning:</strong> Never share this 6-digit code with anyone. Morpheus administrators will never ask you for your verification code.</p>
         </div>
-
-        <p style="font-size: 12px; color: #8A7B72;">If you did not initiate this registration, no action is needed — you can safely ignore and delete this message.</p>
+        <p style="font-size: 12px; color: #8A7B72;">{html.escape(warning)}</p>
       </div>
       <div class="footer">
         <p>&copy; 2026 Morpheus Intelligent Campus Knowledge System.</p>
-        <p>This is an automated transactional message. Replies to this address are not monitored.</p>
+        <p>This is an automated security message. Replies to this address are not monitored.</p>
       </div>
     </div>
   </div>
@@ -211,28 +228,35 @@ def send_otp_verification_email(
     challenge: EmailVerificationChallenge
 ) -> bool:
     """
-    Dispatches the branded 6-digit OTP email to the user's registered address.
-    Supports:
-    1. Resend HTTPS API (when RESEND_API_KEY is configured or EMAIL_PROVIDER='resend')
-    2. Django SMTP / configured backend (console, locmem, SMTP, Gmail)
-    Returns: True on successful provider acceptance.
-    Raises: EmailDeliveryError on provider failure.
+    Dispatches the branded 6-digit OTP email to the challenge's email address
+    via Resend HTTPS API or Django's configured email backend.
+    Never logs or exposes raw OTP values.
     """
     to_email = challenge.email
-    subject = "Morpheus — Verify your email address"
+    if challenge.purpose == 'admin_login_mfa':
+        subject = "Morpheus — Administrator Login Verification Code"
+        expiry_seconds = getattr(settings, 'ADMIN_OTP_EXPIRY_SECONDS', 300)
+    else:
+        subject = "Morpheus — Verify your email address"
+        expiry_seconds = getattr(settings, 'OTP_EXPIRY_SECONDS', 300)
+
     from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', 'Morpheus Campus Assistant <noreply@morpheus.campus.edu>')
-    expiry_minutes = getattr(settings, 'OTP_EXPIRY_SECONDS', 300) // 60
+    expiry_minutes = max(1, expiry_seconds // 60)
 
     user_name = user.first_name or user.username
-    plaintext_content, html_content = render_otp_email_bodies(user_name, raw_otp, expiry_minutes)
+    plaintext_content, html_content = render_otp_email_bodies(
+        user_name,
+        raw_otp,
+        expiry_minutes,
+        purpose=challenge.purpose,
+    )
 
     resend_api_key = getattr(settings, 'RESEND_API_KEY', '').strip()
     provider = getattr(settings, 'EMAIL_PROVIDER', 'smtp').lower()
 
-    # Strategy 1: Resend HTTPS API
     if resend_api_key and (provider == 'resend' or not getattr(settings, 'EMAIL_HOST', '')):
         try:
-            logger.info(f"[EMAIL-SERVICE] Dispatching OTP verification via Resend API to {to_email}")
+            logger.info(f"[EMAIL-SERVICE] Dispatching [{challenge.purpose}] OTP via Resend API to user_id={user.id}")
             res = requests.post(
                 'https://api.resend.com/emails',
                 headers={
@@ -252,16 +276,14 @@ def send_otp_verification_email(
                 logger.info(f"[EMAIL-SERVICE] Resend API accepted delivery: {res.json().get('id', 'N/A')}")
                 return True
             else:
-                err_detail = res.text
-                logger.error(f"[EMAIL-SERVICE] Resend API rejected message ({res.status_code}): {err_detail}")
+                logger.error(f"[EMAIL-SERVICE] Resend API rejected message ({res.status_code})")
                 raise EmailDeliveryError(f"Email delivery service rejected dispatch (code {res.status_code}).")
         except requests.RequestException as e:
             logger.error(f"[EMAIL-SERVICE] Network failure calling Resend API: {e}")
             raise EmailDeliveryError("Failed to reach transactional email provider. Please retry.")
 
-    # Strategy 2: Django Email Backend (SMTP, Gmail, Console, LocMem)
     try:
-        logger.info(f"[EMAIL-SERVICE] Dispatching OTP verification via Django backend ({settings.EMAIL_BACKEND}) to {to_email}")
+        logger.info(f"[EMAIL-SERVICE] Dispatching [{challenge.purpose}] OTP via Django backend ({settings.EMAIL_BACKEND}) to user_id={user.id}")
         msg = EmailMultiAlternatives(
             subject=subject,
             body=plaintext_content,
@@ -271,11 +293,11 @@ def send_otp_verification_email(
         msg.attach_alternative(html_content, "text/html")
         sent_count = msg.send(fail_silently=False)
         if sent_count > 0:
-            logger.info(f"[EMAIL-SERVICE] Email backend dispatched {sent_count} message(s) successfully to {to_email}")
+            logger.info(f"[EMAIL-SERVICE] Email backend dispatched {sent_count} message(s) successfully")
             return True
-        else:
-            logger.warning(f"[EMAIL-SERVICE] Email backend reported 0 sent messages to {to_email}")
-            raise EmailDeliveryError("Outgoing email provider could not deliver message.")
+        raise EmailDeliveryError("Outgoing email provider could not deliver message.")
+    except EmailDeliveryError:
+        raise
     except Exception as e:
         logger.error(f"[EMAIL-SERVICE] Outbound email transmission failed: {e}", exc_info=False)
-        raise EmailDeliveryError(f"Failed to transmit verification email: {str(e)}")
+        raise EmailDeliveryError("Failed to transmit verification email.")

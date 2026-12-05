@@ -1,4 +1,5 @@
 import os
+import uuid
 import hashlib
 from datetime import timedelta
 from django.utils import timezone
@@ -13,16 +14,67 @@ from rest_framework.filters import SearchFilter, OrderingFilter
 from django.shortcuts import get_object_or_404
 from django.http import FileResponse, Http404
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from .models import Document, DocumentChunk, KnowledgeCollection
 from .serializers import (
     DocumentSerializer, DocumentUploadSerializer, DocumentChunkSerializer,
     KnowledgeCollectionSerializer
 )
-from .services.ingestion import DocumentIngestionPipeline
+from .services.ingestion import DocumentIngestionPipeline, NON_TERMINAL_STATUSES
+from .services.validators import sanitize_upload_filename, validate_uploaded_document_file
 from .services.conflict_detector import PolicyConflictDetector
 from rag.services.gemini_service import gemini_service
 from accounts.permissions import IsAdminRole
 from audit.services import log_audit_event
+
+
+def _enforce_ingestion_quota(user, incoming_count: int = 1):
+    """
+    Enforces per-user active ingestion limits and global queue depth controls.
+    Returns a 429 Response if overloaded, else None.
+    """
+    max_per_user = int(getattr(settings, 'MAX_ACTIVE_INGESTIONS_PER_USER', 5))
+    max_queue_depth = int(getattr(settings, 'MAX_INGESTION_QUEUE_DEPTH', 50))
+
+    user_active = Document.objects.filter(
+        uploaded_by=user,
+        document_status__in=NON_TERMINAL_STATUSES,
+    ).count()
+    if user_active + incoming_count > max_per_user:
+        DocumentIngestionPipeline.recover_stale_ingestions()
+        user_active = Document.objects.filter(
+            uploaded_by=user,
+            document_status__in=NON_TERMINAL_STATUSES,
+        ).count()
+    if user_active + incoming_count > max_per_user:
+        resp = Response(
+            {
+                'success': False,
+                'error': {
+                    'code': 'ingestion_quota_exceeded',
+                    'message': f'Too many documents currently processing ({user_active}/{max_per_user}). Wait for current jobs to finish.',
+                },
+            },
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        resp['Retry-After'] = '30'
+        return resp
+
+    total_queue = Document.objects.filter(document_status__in=NON_TERMINAL_STATUSES).count()
+    if total_queue + incoming_count > max_queue_depth:
+        resp = Response(
+            {
+                'success': False,
+                'error': {
+                    'code': 'queue_capacity_reached',
+                    'message': 'Document processing queue is currently at capacity. Please retry shortly.',
+                },
+            },
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        resp['Retry-After'] = '45'
+        return resp
+    return None
 
 class DocumentListCreateView(generics.ListCreateAPIView):
     serializer_class = DocumentSerializer
@@ -32,6 +84,11 @@ class DocumentListCreateView(generics.ListCreateAPIView):
     search_fields = ['title', 'description', 'original_filename']
     ordering_fields = ['created_at', 'title', 'version', 'file_size', 'indexed_at']
 
+    def get_throttles(self):
+        if self.request.method == 'POST':
+            self.throttle_scope = 'upload'
+        return super().get_throttles()
+
     def get_permissions(self):
         if self.request.method == 'POST':
             return [IsAdminRole()]
@@ -40,14 +97,18 @@ class DocumentListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         user = self.request.user
         if user.is_authenticated and user.is_admin_or_superadmin:
-            return Document.objects.all().order_by('-created_at')
+            return Document.objects.filter(is_personal=False).order_by('-created_at')
         # Students only see published, non-archived documents
         return Document.objects.filter(is_personal=False, visibility='published').exclude(document_status='archived').order_by('-created_at')
 
     def create(self, request, *args, **kwargs):
+        quota_resp = _enforce_ingestion_quota(request.user, incoming_count=1)
+        if quota_resp is not None:
+            return quota_resp
+
         upload_serializer = DocumentUploadSerializer(data=request.data, context={'request': request})
         upload_serializer.is_valid(raise_exception=True)
-        document = upload_serializer.save()
+        document = upload_serializer.save(is_personal=False)
 
         log_audit_event(
             actor=request.user,
@@ -57,14 +118,20 @@ class DocumentListCreateView(generics.ListCreateAPIView):
             metadata={'title': document.title, 'category': document.category, 'file_size': document.file_size}
         )
 
-        # Trigger synchronous processing for immediate feedback
-        process_success = DocumentIngestionPipeline.process_document(str(document.id))
-
-        # Re-fetch document with updated chunks and status
+        dispatch = DocumentIngestionPipeline.trigger_ingestion(str(document.id))
         document.refresh_from_db()
+        if dispatch['async'] and document.document_status != 'indexed':
+            msg = 'Document uploaded and queued for background indexing.'
+        elif document.document_status == 'indexed':
+            msg = 'Document uploaded and indexed successfully.'
+        else:
+            msg = 'Document uploaded but processing encountered an issue.'
+
         return Response({
             'success': True,
-            'message': 'Document uploaded and indexed successfully.' if process_success else 'Document uploaded but processing encountered an issue.',
+            'async_queued': dispatch['async'],
+            'task_id': dispatch.get('task_id'),
+            'message': msg,
             'document': DocumentSerializer(document).data
         }, status=status.HTTP_201_CREATED)
 
@@ -81,7 +148,9 @@ class DocumentDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         user = self.request.user
         if user.is_admin_or_superadmin:
-            return Document.objects.all()
+            return Document.objects.filter(
+                models.Q(is_personal=False) | models.Q(is_personal=True, uploaded_by=user)
+            )
         published = models.Q(is_personal=False, visibility='published') & ~models.Q(document_status='archived')
         return Document.objects.filter(published | models.Q(is_personal=True, uploaded_by=user))
 
@@ -108,10 +177,15 @@ class DocumentDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 class DocumentReprocessView(APIView):
     permission_classes = [IsAdminRole]
+    throttle_scope = 'upload'
 
     def post(self, request, id):
-        doc = get_object_or_404(Document, id=id)
-        success = DocumentIngestionPipeline.process_document(str(doc.id))
+        doc = get_object_or_404(Document, id=id, is_personal=False)
+        quota_resp = _enforce_ingestion_quota(request.user, incoming_count=1)
+        if quota_resp is not None:
+            return quota_resp
+
+        dispatch = DocumentIngestionPipeline.trigger_ingestion(str(doc.id))
         doc.refresh_from_db()
 
         log_audit_event(
@@ -119,11 +193,22 @@ class DocumentReprocessView(APIView):
             action='document_reprocessed',
             target_type='Document',
             target_id=str(doc.id),
-            metadata={'title': doc.title, 'success': success}
+            metadata={'title': doc.title, 'async_queued': dispatch['async'], 'status': doc.document_status}
         )
 
+        if dispatch['async'] and doc.document_status not in ('indexed', 'failed', 'ocr_required'):
+            return Response({
+                'success': True,
+                'async_queued': True,
+                'task_id': dispatch.get('task_id'),
+                'message': 'Document queued for background reprocessing.',
+                'document': DocumentSerializer(doc).data
+            }, status=status.HTTP_202_ACCEPTED)
+
+        success = doc.document_status == 'indexed'
         return Response({
             'success': success,
+            'async_queued': dispatch['async'],
             'message': 'Document reprocessed successfully.' if success else f"Reprocessing failed: {doc.processing_error}",
             'document': DocumentSerializer(doc).data
         }, status=status.HTTP_200_OK if success else status.HTTP_400_BAD_REQUEST)
@@ -134,13 +219,13 @@ class DocumentChunksListView(generics.ListAPIView):
 
     def get_queryset(self):
         doc_id = self.kwargs.get('id')
-        return DocumentChunk.objects.filter(document_id=doc_id).order_by('chunk_index')
+        return DocumentChunk.objects.filter(document_id=doc_id, document__is_personal=False).order_by('chunk_index')
 
 class DocumentVersionsView(APIView):
     permission_classes = [IsAdminRole]
 
     def get(self, request, id):
-        doc = get_object_or_404(Document, id=id)
+        doc = get_object_or_404(Document, id=id, is_personal=False)
         # Find root document in version chain
         root = doc
         while root.previous_version:
@@ -166,8 +251,8 @@ class DocumentCompareVersionView(APIView):
     permission_classes = [IsAdminRole]
 
     def get(self, request, id, other_id):
-        doc1 = get_object_or_404(Document, id=id)
-        doc2 = get_object_or_404(Document, id=other_id)
+        doc1 = get_object_or_404(Document, id=id, is_personal=False)
+        doc2 = get_object_or_404(Document, id=other_id, is_personal=False)
         comparison = PolicyConflictDetector.compare_versions(doc1, doc2)
         return Response({
             'success': True,
@@ -267,38 +352,54 @@ class PersonalDocumentStatsView(APIView):
 
 class PersonalDocumentBulkUploadView(APIView):
     """
-    Upload and index multiple files at once into an optional collection/folder.
+    Upload and queue multiple files at once into an optional collection/folder.
+    Enforces strict file count, per-file size, aggregate request size, magic bytes,
+    and per-user background ingestion quotas.
     """
     parser_classes = [MultiPartParser, FormParser]
     permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = 'upload'
 
     def post(self, request):
         files = request.FILES.getlist('files') or request.FILES.getlist('file')
+        max_files = int(getattr(settings, 'MAX_BULK_UPLOAD_FILES', 5))
+        max_total_bytes = int(getattr(settings, 'MAX_BULK_UPLOAD_TOTAL_BYTES', 28 * 1024 * 1024))
+
         if not files:
             return Response({'error': 'No files provided for upload.'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(files) > max_files:
+            return Response({'error': f'Maximum {max_files} files may be uploaded per bulk request.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        total_bytes = sum(max(0, getattr(f, 'size', 0)) for f in files)
+        if total_bytes > max_total_bytes:
+            return Response(
+                {'error': f'Total bulk upload size exceeds maximum allowed payload ({max_total_bytes // (1024 * 1024)}MB).'},
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
+        quota_resp = _enforce_ingestion_quota(request.user, incoming_count=len(files))
+        if quota_resp is not None:
+            return quota_resp
 
         collection_id = request.data.get('collection_id')
         collection = None
         if collection_id:
             try:
+                uuid.UUID(str(collection_id))
                 collection = KnowledgeCollection.objects.get(id=collection_id, owner=request.user)
-            except KnowledgeCollection.DoesNotExist:
+            except (ValueError, KnowledgeCollection.DoesNotExist):
                 return Response({'error': 'Specified folder does not exist or access denied.'}, status=status.HTTP_404_NOT_FOUND)
 
         created_docs = []
         errors = []
 
-        max_size = getattr(settings, 'MAX_UPLOAD_SIZE', 25 * 1024 * 1024)
-        allowed_exts = getattr(settings, 'ALLOWED_UPLOAD_EXTENSIONS', ['.pdf', '.docx', '.pptx', '.txt', '.md', '.doc', '.ppt'])
-
         for f in files:
-            if f.size > max_size:
-                errors.append(f"{f.name}: File size exceeds {max_size // (1024 * 1024)}MB.")
-                continue
-
-            fname_lower = f.name.lower()
-            if not any(fname_lower.endswith(ext) for ext in allowed_exts):
-                errors.append(f"{f.name}: Unsupported file type.")
+            try:
+                safe_name, file_ext = validate_uploaded_document_file(f)
+            except DjangoValidationError as exc:
+                safe_display, _ = sanitize_upload_filename(getattr(f, 'name', 'file'))
+                err_msg = exc.messages[0] if exc.messages else str(exc)
+                errors.append(f"{safe_display}: {err_msg}")
                 continue
 
             hasher = hashlib.sha256()
@@ -306,14 +407,13 @@ class PersonalDocumentBulkUploadView(APIView):
                 hasher.update(chunk)
             checksum = hasher.hexdigest()
 
-            title = f.name.rsplit('.', 1)[0].replace('_', ' ').replace('-', ' ').title()
-            file_ext = f.name.rsplit('.', 1)[-1].lower() if '.' in f.name else 'pdf'
+            title = safe_name.rsplit('.', 1)[0].replace('_', ' ').replace('-', ' ').title()
 
             doc = Document.objects.create(
-                title=title,
-                original_filename=f.name,
+                title=title[:255],
+                original_filename=safe_name,
                 stored_file=f,
-                file_type=file_ext,
+                file_type=file_ext or 'pdf',
                 is_personal=True,
                 collection=collection,
                 category=collection.name if collection else 'Personal Research',
@@ -324,8 +424,7 @@ class PersonalDocumentBulkUploadView(APIView):
                 document_status='uploaded'
             )
 
-            # Ingest & index immediately
-            success = DocumentIngestionPipeline.process_document(str(doc.id))
+            DocumentIngestionPipeline.trigger_ingestion(str(doc.id))
             doc.refresh_from_db()
             created_docs.append(DocumentSerializer(doc).data)
 
@@ -349,6 +448,11 @@ class PersonalDocumentListCreateView(generics.ListCreateAPIView):
     search_fields = ['title', 'description', 'original_filename']
     ordering_fields = ['created_at', 'title', 'file_size', 'indexed_at']
 
+    def get_throttles(self):
+        if self.request.method == 'POST':
+            self.throttle_scope = 'upload'
+        return super().get_throttles()
+
     def get_queryset(self):
         qs = Document.objects.filter(uploaded_by=self.request.user, is_personal=True)
         collection_id = self.request.query_params.get('collection_id')
@@ -356,21 +460,36 @@ class PersonalDocumentListCreateView(generics.ListCreateAPIView):
         if unorganized == 'true':
             qs = qs.filter(collection__isnull=True)
         elif collection_id:
+            try:
+                uuid.UUID(str(collection_id))
+            except ValueError:
+                return qs.none()
             qs = qs.filter(collection_id=collection_id)
         return qs.order_by('-created_at')
 
     def create(self, request, *args, **kwargs):
+        quota_resp = _enforce_ingestion_quota(request.user, incoming_count=1)
+        if quota_resp is not None:
+            return quota_resp
+
         upload_serializer = DocumentUploadSerializer(data=request.data, context={'request': request})
         upload_serializer.is_valid(raise_exception=True)
         document = upload_serializer.save(is_personal=True, visibility='private')
 
-        # Synchronously process document ingestion, extraction, chunking, and vector indexing
-        process_success = DocumentIngestionPipeline.process_document(str(document.id))
+        dispatch = DocumentIngestionPipeline.trigger_ingestion(str(document.id))
         document.refresh_from_db()
+        if dispatch['async'] and document.document_status != 'indexed':
+            msg = 'Personal document uploaded and queued for background indexing.'
+        elif document.document_status == 'indexed':
+            msg = 'Personal document uploaded and indexed successfully.'
+        else:
+            msg = 'Document uploaded but processing encountered an issue.'
 
         return Response({
             'success': True,
-            'message': 'Personal document uploaded and indexed successfully.' if process_success else 'Document uploaded but processing encountered an issue.',
+            'async_queued': dispatch['async'],
+            'task_id': dispatch.get('task_id'),
+            'message': msg,
             'document': DocumentSerializer(document).data
         }, status=status.HTTP_201_CREATED)
 
@@ -400,13 +519,29 @@ class PersonalDocumentDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 class PersonalDocumentReprocessView(APIView):
     permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = 'upload'
 
     def post(self, request, id):
         doc = get_object_or_404(Document, id=id, uploaded_by=request.user, is_personal=True)
-        success = DocumentIngestionPipeline.process_document(str(doc.id))
+        quota_resp = _enforce_ingestion_quota(request.user, incoming_count=1)
+        if quota_resp is not None:
+            return quota_resp
+
+        dispatch = DocumentIngestionPipeline.trigger_ingestion(str(doc.id))
         doc.refresh_from_db()
+        if dispatch['async'] and doc.document_status not in ('indexed', 'failed', 'ocr_required'):
+            return Response({
+                'success': True,
+                'async_queued': True,
+                'task_id': dispatch.get('task_id'),
+                'message': 'Document queued for background reprocessing.',
+                'document': DocumentSerializer(doc).data
+            }, status=status.HTTP_202_ACCEPTED)
+
+        success = doc.document_status == 'indexed'
         return Response({
             'success': success,
+            'async_queued': dispatch['async'],
             'message': 'Document reprocessed successfully.' if success else f"Reprocessing failed: {doc.processing_error}",
             'document': DocumentSerializer(doc).data
         }, status=status.HTTP_200_OK if success else status.HTTP_400_BAD_REQUEST)
@@ -417,6 +552,7 @@ class DocumentSummarizeView(APIView):
     Generate an executive summary, core takeaways, and section breakdown for a document.
     """
     permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = 'chat'
 
     def post(self, request, id):
         user = request.user
@@ -427,7 +563,7 @@ class DocumentSummarizeView(APIView):
             return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
 
         chunks = list(doc.chunks.all().order_by('chunk_index'))
-        summary_data = gemini_service.summarize_document(chunks, doc.title, doc.file_type)
+        summary_data = gemini_service.summarize_document(chunks, doc.title, doc.file_type, user=request.user)
         return Response({
             'success': True,
             'document_id': str(doc.id),
@@ -441,6 +577,7 @@ class DocumentStudyMaterialView(APIView):
     Generate multiple-choice practice questions, flashcards, and key definitions from document chunks.
     """
     permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = 'chat'
 
     def post(self, request, id):
         user = request.user
@@ -451,7 +588,7 @@ class DocumentStudyMaterialView(APIView):
             return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
 
         chunks = list(doc.chunks.all().order_by('chunk_index'))
-        materials = gemini_service.generate_study_materials(chunks, doc.title)
+        materials = gemini_service.generate_study_materials(chunks, doc.title, user=request.user)
         return Response({
             'success': True,
             'document_id': str(doc.id),
@@ -494,37 +631,40 @@ class PersonalDocumentPreviewView(APIView):
 class DocumentDownloadView(APIView):
     """
     Secure file streaming for institutional documents.
-    Works transparently with local disk, Render Persistent Disk, and Cloudflare R2 / S3.
+    Administrators cannot download another user's private personal documents.
     """
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, id):
         doc = get_object_or_404(Document, id=id)
-        if (doc.is_personal or doc.visibility != 'published' or doc.document_status == 'archived') and not request.user.is_admin_or_superadmin:
+        if doc.is_personal:
+            if doc.uploaded_by != request.user:
+                return Response({'error': 'Unauthorized access to private document'}, status=status.HTTP_403_FORBIDDEN)
+        elif (doc.visibility != 'published' or doc.document_status == 'archived') and not request.user.is_admin_or_superadmin:
             return Response({'error': 'Unauthorized file access'}, status=status.HTTP_403_FORBIDDEN)
         if not doc.stored_file:
             raise Http404("No file attached to this document.")
         try:
-            return FileResponse(doc.stored_file.open('rb'), as_attachment=False, filename=doc.original_filename)
-        except Exception as e:
-            return Response({'error': f"File cannot be accessed: {str(e)}"}, status=status.HTTP_404_NOT_FOUND)
+            return FileResponse(doc.stored_file.open('rb'), as_attachment=True, filename=os.path.basename(doc.original_filename or 'document'))
+        except Exception:
+            return Response({'error': 'Requested document file could not be accessed.'}, status=status.HTTP_404_NOT_FOUND)
 
 
 class PersonalDocumentDownloadView(APIView):
     """
     Secure file streaming for personal documents.
-    Only the document owner or an administrator can access this file.
+    Strictly restricted to the document owner only.
     """
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, id):
-        doc = get_object_or_404(Document, id=id)
-        if doc.uploaded_by != request.user and not request.user.is_admin_or_superadmin:
+        doc = get_object_or_404(Document, id=id, is_personal=True)
+        if doc.uploaded_by != request.user:
             return Response({'error': 'Unauthorized access to private document'}, status=status.HTTP_403_FORBIDDEN)
         if not doc.stored_file:
             raise Http404("No file attached to this document.")
         try:
-            return FileResponse(doc.stored_file.open('rb'), as_attachment=False, filename=doc.original_filename)
-        except Exception as e:
-            return Response({'error': f"File cannot be accessed: {str(e)}"}, status=status.HTTP_404_NOT_FOUND)
+            return FileResponse(doc.stored_file.open('rb'), as_attachment=True, filename=os.path.basename(doc.original_filename or 'document'))
+        except Exception:
+            return Response({'error': 'Requested document file could not be accessed.'}, status=status.HTTP_404_NOT_FOUND)
 

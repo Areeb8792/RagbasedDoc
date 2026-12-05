@@ -1,6 +1,7 @@
 import logging
 import json
 import time
+import uuid
 from rest_framework import generics, status, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -9,6 +10,7 @@ from django.http import HttpResponse, StreamingHttpResponse
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 from django.conf import settings
+from django.db.models import Q
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +21,52 @@ from .serializers import (
 )
 from rag.services.pipeline import RAGPipeline
 from rag.services.gemini_service import gemini_service
-from documents.models import Document, DocumentChunk
+from documents.models import Document, DocumentChunk, KnowledgeCollection
+
+ALLOWED_CHAT_SCOPES = {'all', 'institutional', 'personal_all', 'collection', 'document'}
+
+
+def _parse_optional_uuid(raw_value, field_name):
+    if not raw_value:
+        return None
+    try:
+        return uuid.UUID(str(raw_value))
+    except (ValueError, TypeError):
+        raise ValueError(f'Invalid {field_name} identifier.')
+
+
+def _resolve_chat_targets(user, conversation, request_data):
+    """Centralized ownership & scope validation for AskQuestionView and AskQuestionStreamView."""
+    raw_scope = (request_data.get('scope') or conversation.scope or 'all').strip()
+    if raw_scope not in ALLOWED_CHAT_SCOPES:
+        raw_scope = 'all'
+
+    if 'collection_id' in request_data:
+        active_collection = _parse_optional_uuid(request_data.get('collection_id'), 'collection_id')
+    else:
+        active_collection = conversation.collection_id
+
+    if 'document_id' in request_data:
+        active_document = _parse_optional_uuid(request_data.get('document_id'), 'document_id')
+    else:
+        active_document = conversation.document_id
+
+    if active_collection:
+        active_collection = get_object_or_404(KnowledgeCollection, id=active_collection, owner=user).id
+    if active_document:
+        active_document = get_object_or_404(
+            Document.objects.filter(Q(visibility='published', is_personal=False) | Q(uploaded_by=user)),
+            id=active_document,
+        ).id
+
+    if active_document:
+        active_scope = 'document'
+    elif active_collection:
+        active_scope = 'collection'
+    else:
+        active_scope = raw_scope
+
+    return active_scope, active_collection, active_document
 
 class ConversationListCreateView(generics.ListCreateAPIView):
     serializer_class = ConversationSerializer
@@ -54,17 +101,19 @@ class AskQuestionView(APIView):
     stores user and assistant messages, and creates verified citations.
     """
     permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = 'chat'
 
     def post(self, request):
         question = (request.data.get('question') or request.data.get('query') or '').strip()
         if not question:
             return Response({'error': 'Question cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
+        max_chars = int(getattr(settings, 'RAG_MAX_QUERY_CHARS', 2000))
+        if len(question) > max_chars:
+            return Response({'error': f'Question exceeds maximum allowed length ({max_chars} characters).'}, status=status.HTTP_400_BAD_REQUEST)
 
         conversation_id = request.data.get('conversation_id')
         category_filter = request.data.get('category')
         scope = request.data.get('scope', 'all')
-        collection_id = request.data.get('collection_id')
-        document_id = request.data.get('document_id')
         language = request.data.get('language') or getattr(request.user, 'preferred_language', 'English')
         if language == 'hi':
             language = 'Hindi'
@@ -73,41 +122,30 @@ class AskQuestionView(APIView):
         elif language == 'en':
             language = 'English'
 
-        # 1. Get or create conversation
         if conversation_id:
-            conversation = get_object_or_404(Conversation, id=conversation_id, user=request.user)
-            # If conversation has a default title, derive meaningful title from first question
+            try:
+                conv_uuid = _parse_optional_uuid(conversation_id, 'conversation_id')
+            except ValueError as err:
+                return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
+            conversation = get_object_or_404(Conversation, id=conv_uuid, user=request.user)
             if conversation.title in ['New Academic Inquiry', 'New Conversation']:
                 conversation.title = question[:45] + ('...' if len(question) > 45 else '')
                 conversation.save(update_fields=['title', 'updated_at'])
         else:
-            # Derive initial title from question
             derived_title = question[:45] + ('...' if len(question) > 45 else '')
             conversation = Conversation.objects.create(
                 user=request.user,
                 title=derived_title,
-                scope=scope or 'all'
+                scope=scope if scope in ALLOWED_CHAT_SCOPES else 'all'
             )
 
-        # Determine active retrieval context (Mode 1: Folder, Mode 2: Specific Document, Mode 3: Automatic / All)
-        if 'collection_id' in request.data:
-            active_collection = request.data.get('collection_id') or None
-        else:
-            active_collection = str(conversation.collection_id) if conversation.collection_id else None
+        try:
+            active_scope, active_collection, active_document = _resolve_chat_targets(
+                request.user, conversation, request.data
+            )
+        except ValueError as err:
+            return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
 
-        if 'document_id' in request.data:
-            active_document = request.data.get('document_id') or None
-        else:
-            active_document = str(conversation.document_id) if conversation.document_id else None
-
-        if active_document:
-            active_scope = 'document'
-        elif active_collection:
-            active_scope = 'collection'
-        else:
-            active_scope = scope if scope else (conversation.scope or 'all')
-
-        # Persist updated scope state to conversation
         conversation.scope = active_scope
         conversation.collection_id = active_collection
         conversation.document_id = active_document
@@ -233,34 +271,37 @@ class AskQuestionStreamView(APIView):
     """
     Real-Time Server-Sent Events (SSE) Streaming Chat Endpoint:
     Streams response tokens progressively with minimal Time-To-First-Token (TTFT).
-    Yields events:
-      - 'status': status updates ('Searching documents...', 'Analyzing evidence...')
-      - 'token': new incremental text chunk for the answer
-      - 'complete': serialized final assistant message with verified citations
-      - 'error': error message if stream fails
     """
     permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = 'chat'
 
     def post(self, request, *args, **kwargs):
-        question = request.data.get('question') or request.data.get('query')
-        if not question or not str(question).strip():
+        raw_question = request.data.get('question') or request.data.get('query') or ''
+        question = str(raw_question).strip()
+        if not question:
             return Response(
                 {'error': 'Question cannot be empty.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        max_chars = int(getattr(settings, 'RAG_MAX_QUERY_CHARS', 2000))
+        if len(question) > max_chars:
+            return Response(
+                {'error': f'Question exceeds maximum allowed length ({max_chars} characters).'},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
         conversation_id = request.data.get('conversation_id')
         category_filter = request.data.get('category')
         language = request.data.get('language', 'English')
-        scope = request.data.get('scope')
-        collection_id = request.data.get('collection_id')
-        document_id = request.data.get('document_id')
 
-        # 1. Resolve or Create Conversation
         if conversation_id:
+            try:
+                conv_uuid = _parse_optional_uuid(conversation_id, 'conversation_id')
+            except ValueError as err:
+                return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
             conversation = get_object_or_404(
                 Conversation,
-                id=conversation_id,
+                id=conv_uuid,
                 user=request.user
             )
         else:
@@ -270,15 +311,12 @@ class AskQuestionStreamView(APIView):
                 title=title
             )
 
-        active_collection = collection_id if collection_id else conversation.collection_id
-        active_document = document_id if document_id else conversation.document_id
-
-        if active_document:
-            active_scope = 'document'
-        elif active_collection:
-            active_scope = 'collection'
-        else:
-            active_scope = scope if scope else (conversation.scope or 'all')
+        try:
+            active_scope, active_collection, active_document = _resolve_chat_targets(
+                request.user, conversation, request.data
+            )
+        except ValueError as err:
+            return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
 
         conversation.scope = active_scope
         conversation.collection_id = active_collection
@@ -421,7 +459,7 @@ class AskQuestionStreamView(APIView):
 
             except Exception as stream_err:
                 logger.error(f"[SSE-STREAM] Exception in stream generation: {stream_err}", exc_info=True)
-                err_data = json.dumps({'event': 'error', 'error': str(stream_err)})
+                err_data = json.dumps({'event': 'error', 'error': 'An error occurred while generating the response.'})
                 yield f"data: {err_data}\n\n"
 
         response = StreamingHttpResponse(sse_event_stream(), content_type='text/event-stream')
@@ -436,12 +474,19 @@ class SimplifyMessageView(APIView):
     without compromising factual fidelity.
     """
     permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = 'chat'
 
     def post(self, request, id):
         message = get_object_or_404(Message, id=id, conversation__user=request.user)
-        style = request.data.get('style', 'simple')
+        style = (request.data.get('style') or 'simple').strip()
+        allowed_styles = {'simple', 'detailed', 'steps', 'bullets', 'key_points', 'formal'}
+        if style not in allowed_styles:
+            return Response({'error': 'Invalid explanation style requested.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        simplified_text = gemini_service.simplify_answer(message.content, style)
+        try:
+            simplified_text = gemini_service.simplify_answer(message.content, style, user=request.user)
+        except ValueError as err:
+            return Response({'error': str(err)}, status=status.HTTP_429_TOO_MANY_REQUESTS)
         return Response({
             'success': True,
             'style': style,
@@ -457,8 +502,13 @@ class SavedAnswerListCreateView(generics.ListCreateAPIView):
         return SavedAnswer.objects.filter(user=self.request.user).select_related('message', 'message__conversation')
 
     def create(self, request, *args, **kwargs):
-        message_id = request.data.get('message_id')
-        note = request.data.get('note', '')
+        try:
+            message_id = _parse_optional_uuid(request.data.get('message_id'), 'message_id')
+        except ValueError as err:
+            return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
+        if not message_id:
+            return Response({'error': 'message_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        note = str(request.data.get('note', '') or '')[:500]
 
         message = get_object_or_404(Message, id=message_id, conversation__user=request.user)
         saved_obj, created = SavedAnswer.objects.get_or_create(

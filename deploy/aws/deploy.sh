@@ -187,24 +187,25 @@ fi
 
 if [[ "$DO_MIGRATE" == true ]]; then
     echo "Applying migrations via staged release $new_rev ..."
-    ssh "${SSH_OPTS[@]}" "$HOST" "
+    ssh "${SSH_OPTS[@]}" "$HOST" "sudo bash -c '
         set -euo pipefail
         rel=/opt/morpheus/releases/$new_rev
         cd \"\$rel/backend\"
         set -a; . /etc/morpheus/runtime.env; set +a
-        sudo -u morpheus -- env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\$DJANGO_SETTINGS_MODULE\" DEBUG=False \
-            HF_HOME=\"\$HF_HOME\" HF_HUB_OFFLINE=1 MEDIA_ROOT=\"\$MEDIA_ROOT\" \
+        sudo -u morpheus -- env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\${DJANGO_SETTINGS_MODULE:-settings_ec2}\" DEBUG=False \
+            HF_HOME=\"\${HF_HOME:-/var/lib/morpheus/models}\" HF_HUB_OFFLINE=1 MEDIA_ROOT=\"\${MEDIA_ROOT:-/var/lib/morpheus/media}\" \
             \"\$rel/venv/bin/python\" manage.py migrate --noinput
-    "
+    '"
 else
-    if ! ssh "${SSH_OPTS[@]}" "$HOST" "
+    if ! ssh "${SSH_OPTS[@]}" "$HOST" "sudo bash -c '
+        set -euo pipefail
         rel=/opt/morpheus/releases/$new_rev
         cd \"\$rel/backend\"
         set -a; . /etc/morpheus/runtime.env; set +a
-        sudo -u morpheus -- env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\$DJANGO_SETTINGS_MODULE\" DEBUG=False \
-            HF_HOME=\"\$HF_HOME\" HF_HUB_OFFLINE=1 MEDIA_ROOT=\"\$MEDIA_ROOT\" \
+        sudo -u morpheus -- env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\${DJANGO_SETTINGS_MODULE:-settings_ec2}\" DEBUG=False \
+            HF_HOME=\"\${HF_HOME:-/var/lib/morpheus/models}\" HF_HUB_OFFLINE=1 MEDIA_ROOT=\"\${MEDIA_ROOT:-/var/lib/morpheus/media}\" \
             \"\$rel/venv/bin/python\" manage.py migrate --check
-    "; then
+    '"; then
         echo "Pending migrations detected in $new_rev. Inspect migrate --plan, back up Neon, and re-run with --migrate." >&2
         exit 1
     fi

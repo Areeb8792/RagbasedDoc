@@ -19,9 +19,8 @@ export const UserManagementPage = () => {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
 
-  // Edit user modal
+  // Edit user modal (account status suspension/reactivation for non-admin accounts only)
   const [editUser, setEditUser] = useState(null);
-  const [editRole, setEditRole] = useState('student');
   const [editIsActive, setEditIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -46,7 +45,6 @@ export const UserManagementPage = () => {
 
   const handleOpenEdit = (u) => {
     setEditUser(u);
-    setEditRole(u.role);
     setEditIsActive(u.is_active);
   };
 
@@ -56,14 +54,13 @@ export const UserManagementPage = () => {
     setSaving(true);
     try {
       await adminService.updateUser(editUser.id, {
-        role: editRole,
         is_active: editIsActive,
       });
-      toast.success('User privileges updated.');
+      toast.success('User account status updated.');
       setEditUser(null);
       fetchUsers();
     } catch (err) {
-      toast.error('Failed to update user.');
+      toast.error(err.response?.data?.error?.message || 'Failed to update user.');
     } finally {
       setSaving(false);
     }
@@ -110,7 +107,6 @@ export const UserManagementPage = () => {
           <option value="" className="bg-[#1E120D]">All Account Roles</option>
           <option value="student" className="bg-[#1E120D]">Student</option>
           <option value="admin" className="bg-[#1E120D]">Administrator</option>
-          <option value="faculty" className="bg-[#1E120D]">Faculty</option>
         </select>
       </div>
 
@@ -171,12 +167,18 @@ export const UserManagementPage = () => {
                       {new Date(u.date_joined || u.created_at || Date.now()).toLocaleDateString().toUpperCase()}
                     </td>
                     <td className="py-3.5 px-4 text-right">
-                      <button
-                        onClick={() => handleOpenEdit(u)}
-                        className="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-[#2E1E17]/80 border border-[#E7DAD1]/14 hover:border-[#EA7957]/50 text-[#D4C2B8] hover:text-[#FBF8F5] transition-colors cursor-pointer"
-                      >
-                        Modify
-                      </button>
+                      {u.role === 'admin' || u.role === 'superadmin' ? (
+                        <span className="px-2.5 py-1 rounded-lg text-[10px] font-mono uppercase bg-[#EA7957]/10 border border-[#EA7957]/25 text-[#EA7957]">
+                          Protected
+                        </span>
+                      ) : (
+                        <button
+                          onClick={() => handleOpenEdit(u)}
+                          className="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-[#2E1E17]/80 border border-[#E7DAD1]/14 hover:border-[#EA7957]/50 text-[#D4C2B8] hover:text-[#FBF8F5] transition-colors cursor-pointer"
+                        >
+                          Manage
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -208,18 +210,12 @@ export const UserManagementPage = () => {
               </div>
 
               <div>
-                <label className="text-[11px] font-mono text-[#D4C2B8] block mb-1 uppercase">
-                  Assigned Role
-                </label>
-                <select
-                  value={editRole}
-                  onChange={(e) => setEditRole(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#160D08]/85 backdrop-blur-md border border-[#E7DAD1]/14 text-xs font-mono text-[#FBF8F5] focus:border-[#EA7957]/70 focus:outline-none shadow-inner cursor-pointer"
-                >
-                  <option value="student" className="bg-[#1E120D]">Student</option>
-                  <option value="admin" className="bg-[#1E120D]">Administrator</option>
-                  <option value="faculty" className="bg-[#1E120D]">Faculty</option>
-                </select>
+                <span className="text-[11px] font-mono text-[#D4C2B8] block mb-1 uppercase">
+                  Assigned Role (Locked)
+                </span>
+                <p className="px-3 py-2.5 rounded-xl bg-[#160D08]/60 border border-[#E7DAD1]/10 text-xs font-mono text-[#D4C2B8] uppercase">
+                  {editUser.role}
+                </p>
               </div>
 
               <div>

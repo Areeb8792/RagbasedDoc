@@ -1,4 +1,6 @@
 import os
+from unittest.mock import patch
+from django.core.cache import cache
 from django.urls import reverse
 from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework import status
@@ -8,11 +10,11 @@ from documents.models import Document, DocumentChunk
 
 class DocumentPipelineTests(APITestCase):
     def setUp(self):
-        self.admin = User.objects.create_user(
-            username='docadmin',
-            email='docadmin@college.edu',
+        cache.clear()
+        self.admin = User.objects.create_superuser(
+            username='admin',
+            email='sayyedareeb90@gmail.com',
             password='AdminPassword123!',
-            role='admin'
         )
         self.student = User.objects.create_user(
             username='docstudent',
@@ -22,7 +24,8 @@ class DocumentPipelineTests(APITestCase):
         )
         self.upload_url = reverse('document-upload')
 
-    def test_admin_can_upload_and_index_document(self):
+    @patch('documents.services.ingestion.embedding_service.embed_documents', return_value=[[0.1] * 384])
+    def test_admin_can_upload_and_index_document(self, _mock_embed):
         self.client.force_authenticate(user=self.admin)
 
         sample_content = (
@@ -87,4 +90,4 @@ class DocumentPipelineTests(APITestCase):
         self.client.force_authenticate(user=self.student)
         self.assertEqual(self.client.get(url).status_code, status.HTTP_200_OK)
         self.client.force_authenticate(user=self.admin)
-        self.assertEqual(self.client.get(url).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)

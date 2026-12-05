@@ -1,40 +1,70 @@
 import api from './api';
 
 export const authService = {
+  async ensureCsrf() {
+    try {
+      await api.get('/auth/csrf/');
+    } catch {
+      // Ignore if endpoint is temporarily unavailable
+    }
+  },
+
   async register(userData) {
+    await this.ensureCsrf();
     const response = await api.post('/auth/register/', userData);
     return response.data;
   },
 
   async verifyEmail({ challenge_id, email, otp }) {
+    await this.ensureCsrf();
     const response = await api.post('/auth/verify-email/', { challenge_id, email, otp });
-    if (response.data.tokens) {
-      localStorage.setItem('access_token', response.data.tokens.access);
-      localStorage.setItem('refresh_token', response.data.tokens.refresh);
+    if (response.data?.user) {
       localStorage.setItem('user', JSON.stringify(response.data.user));
     }
     return response.data;
   },
 
   async resendOtp({ challenge_id, email }) {
+    await this.ensureCsrf();
     const response = await api.post('/auth/resend-otp/', { challenge_id, email });
     return response.data;
   },
 
   async login(username, password) {
+    await this.ensureCsrf();
     const response = await api.post('/auth/login/', { username, password });
-    if (response.data.tokens) {
-      localStorage.setItem('access_token', response.data.tokens.access);
-      localStorage.setItem('refresh_token', response.data.tokens.refresh);
+    // For admin MFA, do NOT persist user session until OTP is verified
+    if (!response.data?.mfa_required && response.data?.user) {
       localStorage.setItem('user', JSON.stringify(response.data.user));
     }
     return response.data;
   },
 
-  logout() {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('user');
+  async verifyAdminLoginOtp({ challenge_id, otp }) {
+    await this.ensureCsrf();
+    const response = await api.post('/auth/admin/verify-login-otp/', { challenge_id, otp });
+    if (response.data?.user) {
+      localStorage.setItem('user', JSON.stringify(response.data.user));
+    }
+    return response.data;
+  },
+
+  async resendAdminLoginOtp({ challenge_id }) {
+    await this.ensureCsrf();
+    const response = await api.post('/auth/admin/resend-login-otp/', { challenge_id });
+    return response.data;
+  },
+
+  async logout() {
+    try {
+      await this.ensureCsrf();
+      await api.post('/auth/logout/', {});
+    } catch {
+      // Clear local user state even if server session already expired
+    } finally {
+      localStorage.removeItem('user');
+      sessionStorage.removeItem('morpheus_admin_mfa_session');
+    }
   },
 
   async getProfile() {
@@ -58,6 +88,7 @@ export const authService = {
       old_password: oldPassword,
       new_password: newPassword,
     });
+    localStorage.removeItem('user');
     return response.data;
   },
 };

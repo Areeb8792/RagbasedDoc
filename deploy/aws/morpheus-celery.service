@@ -1,0 +1,30 @@
+[Unit]
+Description=Morpheus Celery background document ingestion worker
+Wants=network-online.target redis-server.service
+After=network-online.target redis-server.service
+StartLimitIntervalSec=0
+
+[Service]
+User=morpheus
+Group=morpheus
+WorkingDirectory=/opt/morpheus/current/backend
+EnvironmentFile=/etc/morpheus/runtime.env
+Environment=HF_HUB_OFFLINE=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/morpheus/current/venv/bin/celery -A config worker --loglevel=INFO --concurrency=1 --max-tasks-per-child=25 --without-gossip --without-mingle --time-limit=240 --soft-time-limit=210
+Restart=always
+RestartSec=10
+TimeoutStopSec=260
+UMask=0027
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/morpheus
+NoNewPrivileges=true
+StandardOutput=journal
+StandardError=journal
+LogNamespace=morpheus
+
+[Install]
+WantedBy=multi-user.target

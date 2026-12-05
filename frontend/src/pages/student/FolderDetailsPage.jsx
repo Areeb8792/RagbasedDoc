@@ -110,10 +110,30 @@ export const FolderDetailsPage = () => {
     loadFolderAndDocuments();
   }, [folderId]);
 
+  useEffect(() => {
+    const activeStatuses = new Set(['uploaded', 'pending', 'extracting', 'chunking', 'generating_embeddings', 'indexing']);
+    if (!documents.some((doc) => activeStatuses.has(doc.document_status))) {
+      return undefined;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const docsData = await documentIntelligenceService.getPersonalDocuments({ collection_id: folderId });
+        setDocuments(docsData.results || docsData || []);
+      } catch {
+        // Silent background poll retry
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [documents, folderId]);
+
   // Handle Multi-file Upload
   const handleFilesUpload = async (filesList) => {
     if (!filesList || filesList.length === 0) return;
     const files = Array.from(filesList);
+    if (files.length > 5) {
+      toast.error('Maximum 5 files may be uploaded per request.');
+      return;
+    }
 
     setUploading(true);
     setUploadProgress(10);
@@ -136,14 +156,14 @@ export const FolderDetailsPage = () => {
         }
       );
       setUploadProgress(100);
-      toast.success(`Successfully uploaded and indexed ${response.uploaded_count || files.length} document(s)!`);
+      toast.success(`Uploaded ${response.uploaded_count || files.length} document(s) for indexing.`);
       if (response.errors && response.errors.length > 0) {
         response.errors.forEach((err) => toast.error(err));
       }
       loadFolderAndDocuments();
     } catch (err) {
       console.error('Upload error:', err);
-      toast.error(err.response?.data?.error || 'Failed to upload files. Please retry.');
+      toast.error(err.response?.data?.error?.message || err.response?.data?.error || 'Failed to upload files. Please retry.');
     } finally {
       setUploading(false);
       setUploadProgress(0);
@@ -544,7 +564,7 @@ export const FolderDetailsPage = () => {
           <div className="divide-y divide-[#E7DAD1]/10 bg-[#231711]/70 backdrop-blur-xl border border-[#E7DAD1]/10 rounded-2xl overflow-hidden shadow-md">
             {filteredDocuments.map((doc) => {
               const isIndexed = doc.document_status === 'indexed';
-              const isFailed = doc.document_status === 'failed';
+              const isFailed = doc.document_status === 'failed' || doc.document_status === 'ocr_required';
               const isProcessing = !isIndexed && !isFailed;
 
               return (

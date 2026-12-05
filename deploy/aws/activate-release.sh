@@ -31,6 +31,12 @@ link=/etc/nginx/sites-enabled/morpheus
 activate_files() {
     local rel=$1
     install -m 0644 "$rel/morpheus.service" /etc/systemd/system/morpheus.service
+    if [[ -f "$rel/morpheus-celery.service" ]]; then
+        install -m 0644 "$rel/morpheus-celery.service" /etc/systemd/system/morpheus-celery.service
+    fi
+    if [[ -f "$rel/nginx-ratelimit.conf" ]]; then
+        install -m 0644 "$rel/nginx-ratelimit.conf" /etc/nginx/conf.d/morpheus_ratelimit.conf
+    fi
     install -m 0644 "$rel/runtime.env" /etc/morpheus/runtime.env
     install -d /etc/systemd/journald@morpheus.conf.d
     install -m 0644 "$rel/journald.conf" /etc/systemd/journald@morpheus.conf.d/limits.conf
@@ -38,6 +44,10 @@ activate_files() {
     mv -Tf /opt/morpheus/.next "$current"
     systemctl daemon-reload
     systemctl restart morpheus
+    if [[ -f /etc/systemd/system/morpheus-celery.service ]] && grep -q '^CELERY_BROKER_URL=' /etc/morpheus/application.env 2>/dev/null; then
+        systemctl enable morpheus-celery >/dev/null 2>&1 || true
+        systemctl restart morpheus-celery
+    fi
 }
 ready() {
     for attempt in {1..40}; do

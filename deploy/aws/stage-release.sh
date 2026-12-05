@@ -55,7 +55,7 @@ ensure_compatible_node_in_path() {
 mv "$tmp/src/backend" "$tmp/bundle/backend"
 mkdir "$tmp/bundle/frontend"
 mv "$tmp/src/frontend/dist" "$tmp/bundle/frontend/dist"
-cp "$kit"/{stage-on-host.sh,preflight.py,wsgi_ec2.py,settings_ec2.py,runtime.env,morpheus.service,nginx-site.conf,journald.conf} "$tmp/bundle/"
+cp "$kit"/{stage-on-host.sh,preflight.py,wsgi_ec2.py,settings_ec2.py,runtime.env,morpheus.service,morpheus-celery.service,nginx-site.conf,nginx-ratelimit.conf,journald.conf} "$tmp/bundle/"
 rev=$(tar -C "$tmp/bundle" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | sha256sum | cut -c1-40)
 printf '%s\n' "$rev" > "$tmp/bundle/REVISION"
 echo "Working-tree release: $rev"

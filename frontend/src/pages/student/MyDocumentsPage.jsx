@@ -114,6 +114,24 @@ export const MyDocumentsPage = () => {
     loadData();
   }, [selectedCollection]);
 
+  useEffect(() => {
+    const activeStatuses = new Set(['uploaded', 'pending', 'extracting', 'chunking', 'generating_embeddings', 'indexing']);
+    if (!documents.some((doc) => activeStatuses.has(doc.document_status))) {
+      return undefined;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const docsData = await documentIntelligenceService.getPersonalDocuments(
+          selectedCollection ? { collection_id: selectedCollection } : {}
+        );
+        setDocuments(docsData.results || docsData || []);
+      } catch {
+        // Silent background poll retry
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [documents, selectedCollection]);
+
   // Handle Drag & Drop
   const handleDragOver = (e) => {
     e.preventDefault();
@@ -195,9 +213,9 @@ export const MyDocumentsPage = () => {
       clearTimeout(stageTimer1);
       clearTimeout(stageTimer2);
       setUploadProgress(100);
-      setUploadStage('INDEXED & READY');
+      setUploadStage(res?.async_queued ? 'QUEUED FOR INDEXING' : 'INDEXED & READY');
 
-      toast.success('Document indexed successfully!');
+      toast.success(res?.async_queued ? 'Document uploaded and queued for background indexing!' : 'Document indexed successfully!');
       setSelectedFile(null);
       setUploadForm({ title: '', description: '', collection_id: '' });
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -207,11 +225,16 @@ export const MyDocumentsPage = () => {
         setUploadStage('');
         setUploadProgress(0);
         loadData();
-      }, 800);
+      }, 600);
     } catch (err) {
       setUploading(false);
       setUploadStage('');
-      const errDetail = err.response?.data?.file?.[0] || err.response?.data?.message || 'Upload failed.';
+      const errDetail =
+        err.response?.data?.error?.details?.file?.[0] ||
+        err.response?.data?.error?.message ||
+        err.response?.data?.file?.[0] ||
+        err.response?.data?.message ||
+        'Upload failed.';
       toast.error(`Upload error: ${errDetail}`);
       console.error(err);
     }
@@ -668,7 +691,7 @@ export const MyDocumentsPage = () => {
           <div className="grid grid-cols-1 gap-3.5">
             {filteredDocuments.map((doc) => {
               const isIndexed = doc.document_status === 'indexed';
-              const isFailed = doc.document_status === 'failed';
+              const isFailed = doc.document_status === 'failed' || doc.document_status === 'ocr_required';
               const isProcessing = !isIndexed && !isFailed;
 
               return (

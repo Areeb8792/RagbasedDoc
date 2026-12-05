@@ -11,12 +11,10 @@ class SecurityAndAccessControlTests(APITestCase):
             password='Password123!',
             role='student'
         )
-        self.admin = User.objects.create_user(
-            username='secadmin',
-            email='secadmin@college.edu',
+        self.admin = User.objects.create_superuser(
+            username='admin',
+            email='sayyedareeb90@gmail.com',
             password='AdminPassword123!',
-            role='admin',
-            is_staff=True
         )
 
     def test_student_forbidden_from_admin_analytics(self):

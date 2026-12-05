@@ -66,6 +66,25 @@ export const DocumentManagementPage = () => {
     fetchDocs();
   }, [statusFilter, search]);
 
+  useEffect(() => {
+    const activeStatuses = new Set(['uploaded', 'pending', 'extracting', 'chunking', 'generating_embeddings', 'indexing']);
+    if (!documents.some((doc) => activeStatuses.has(doc.document_status))) {
+      return undefined;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const params = {};
+        if (statusFilter) params.document_status = statusFilter;
+        if (search) params.search = search;
+        const data = await documentService.getDocuments(params);
+        setDocuments(data.results || data || []);
+      } catch {
+        // Silent background poll retry
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [documents, statusFilter, search]);
+
   const handleUploadSubmit = async (e) => {
     e.preventDefault();
     if (!uploadFile) {
@@ -82,8 +101,8 @@ export const DocumentManagementPage = () => {
     formData.append('visibility', uploadForm.visibility);
 
     try {
-      await documentService.uploadDocument(formData);
-      toast.success('Document uploaded & indexed into vector space!');
+      const res = await documentService.uploadDocument(formData);
+      toast.success(res?.async_queued ? 'Document uploaded and queued for background indexing.' : 'Document uploaded & indexed into vector space!');
       setUploadModalOpen(false);
       setUploadFile(null);
       setUploadForm({ title: '', category: 'General Policies', description: '', visibility: 'published' });
@@ -97,12 +116,12 @@ export const DocumentManagementPage = () => {
 
   const handleReprocess = async (docId) => {
     try {
-      toast.loading('Reprocessing & regenerating embeddings...', { id: 'reprocess' });
-      await documentService.reprocessDocument(docId);
-      toast.success('Embeddings regenerated & vectors updated!', { id: 'reprocess' });
+      toast.loading('Queueing document for reprocessing...', { id: 'reprocess' });
+      const res = await documentService.reprocessDocument(docId);
+      toast.success(res?.async_queued ? 'Document queued for background reprocessing.' : 'Embeddings regenerated & vectors updated!', { id: 'reprocess' });
       fetchDocs();
     } catch (err) {
-      toast.error('Failed to reprocess document.', { id: 'reprocess' });
+      toast.error(err.response?.data?.error?.message || 'Failed to reprocess document.', { id: 'reprocess' });
     }
   };
 
@@ -254,14 +273,14 @@ export const DocumentManagementPage = () => {
                           <CheckCircle2 className="w-3 h-3" /> INDEXED
                         </span>
                       )}
-                      {doc.document_status === 'processing' && (
+                      {['pending', 'extracting', 'chunking', 'generating_embeddings', 'indexing', 'processing'].includes(doc.document_status) && (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#35251E]/80 text-[#EA7957] border border-[#EA7957]/30 animate-pulse">
-                          <Clock className="w-3 h-3" /> PROCESSING
+                          <Clock className="w-3 h-3" /> {doc.document_status.toUpperCase()}
                         </span>
                       )}
-                      {doc.document_status === 'failed' && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#3D1E1E]/80 text-red-400 border border-red-500/30">
-                          <AlertCircle className="w-3 h-3" /> FAILED
+                      {(doc.document_status === 'failed' || doc.document_status === 'ocr_required') && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#3D1E1E]/80 text-red-400 border border-red-500/30" title={doc.processing_error || ''}>
+                          <AlertCircle className="w-3 h-3" /> {doc.document_status === 'ocr_required' ? 'OCR REQUIRED' : 'FAILED'}
                         </span>
                       )}
                       {doc.document_status === 'uploaded' && (

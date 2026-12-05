@@ -32,20 +32,23 @@ def run_tests():
     print("MORPHEUS NEXT-STAGE DEPLOYMENT: STORAGE & LIFECYCLE VERIFICATION")
     print("=" * 70)
 
-    # 1. Setup authenticated test user (Student & Admin)
-    admin_user, _ = User.objects.get_or_create(
-        email="lifecycle_admin@college.edu",
-        defaults={'username': 'lifecycle_admin', 'role': 'admin', 'is_staff': True, 'is_superuser': True}
+    import secrets
+    # 1. Setup authenticated test users using canonical admin + ephemeral passwords
+    admin_user, created_admin = User.objects.get_or_create(
+        username="admin",
+        defaults={'email': 'sayyedareeb90@gmail.com', 'role': 'admin', 'is_staff': True, 'is_superuser': True, 'is_email_verified': True}
     )
-    admin_user.set_password("AdminPass123!")
-    admin_user.save()
+    if created_admin:
+        admin_user.set_password(secrets.token_urlsafe(16))
+        admin_user.save()
 
-    student_user, _ = User.objects.get_or_create(
+    student_user, created_student = User.objects.get_or_create(
         email="lifecycle_student@college.edu",
-        defaults={'username': 'lifecycle_student', 'role': 'student'}
+        defaults={'username': 'lifecycle_student', 'role': 'student', 'is_email_verified': True}
     )
-    student_user.set_password("StudentPass123!")
-    student_user.save()
+    if created_student:
+        student_user.set_password(secrets.token_urlsafe(16))
+        student_user.save()
 
     client = APIClient()
     client.force_authenticate(user=admin_user)

@@ -158,13 +158,14 @@ class HybridRetriever:
             return []
 
         # 3. Execution: Dense Vector Search & Sparse Keyword Search
-        # In SQLite (local dev/testing), file-level locking precludes concurrent child threads.
-        # In PostgreSQL/production, parallel thread execution is safely unlocked.
+        # In SQLite or inside an uncommitted test transaction, run sequentially on the active connection.
+        # In PostgreSQL/production outside atomic blocks, run dense + sparse in parallel.
         is_sqlite = 'sqlite' in settings.DATABASES['default']['ENGINE'].lower()
+        in_atomic = connections['default'].in_atomic_block
         dense_time_ms = 0.0
         sparse_time_ms = 0.0
 
-        if is_sqlite:
+        if is_sqlite or in_atomic:
             t0 = time.perf_counter()
             vector_results = self._dense_vector_search(query, valid_doc_ids)
             dense_time_ms = round((time.perf_counter() - t0) * 1000, 2)

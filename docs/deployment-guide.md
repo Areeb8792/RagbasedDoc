@@ -50,10 +50,13 @@ pip install -r backend/requirements.txt
 cd backend
 python manage.py migrate
 
-# 4. Seed initial demonstration policies and accounts
-python manage.py seed_demo_data
+# 4. Provision the canonical administrator interactively
+python manage.py ensure_canonical_admin --set-password
 
-# 5. Start the backend development server
+# 5. (Development only, DEBUG=True) Optionally seed sample synthetic documents
+python manage.py seed_demo_data --allow-dev-seed
+
+# 6. Start the backend development server
 python manage.py runserver 127.0.0.1:8000
 ```
 
@@ -68,14 +71,7 @@ Visit `http://localhost:5173` in your browser.
 
 ---
 
-## 3. Seed Accounts for Reviewers
+## 3. Authentication & Administrative Access
 
-- **Demo Administrator:**
-  - Email / Username: `admin` or `admin@college.edu`
-  - Password: `AdminPass123!`
-  - Role: `admin` (Has access to Document Management, Knowledge Gaps, Analytics, Audit Logs)
-
-- **Demo Student:**
-  - Email / Username: `student` or `student@college.edu`
-  - Password: `StudentPass123!`
-  - Role: `student` (Has access to Student Dashboard, AI Chat, Knowledge Explorer, Saved Answers)
+- **Canonical Administrator (`admin`):** Provisioned via `python manage.py ensure_canonical_admin --set-password` (interactive hidden entry). Every administrator login enforces a fresh 6-digit email OTP verification challenge at `/admin-mfa`.
+- **Standard Student Accounts:** Created through public registration (`/register` + email OTP verification at `/verify-email`) with `role='student'`. Development-only seeding (`seed_demo_data --allow-dev-seed`) is strictly disabled in production (`DEBUG=False`).

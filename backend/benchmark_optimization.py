@@ -30,10 +30,9 @@ def run_benchmarks():
     print(f"Query: '{test_query}'")
 
     # Invalidate query cache first to measure cold
-    import hashlib
     from django.core.cache import cache
-    norm_q = test_query.strip().lower()
-    q_key = f"rag:qemb:{hashlib.md5(norm_q.encode('utf-8')).hexdigest()}"
+    from rag.services.cache_service import cache_service
+    q_key = cache_service.make_query_embedding_key(test_query)
     cache.delete(q_key)
 
     t0 = time.perf_counter()

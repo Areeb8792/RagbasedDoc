@@ -95,7 +95,7 @@ class RAGPipeline:
                 'follow_up_questions': ["Retry your inquiry"],
                 'retrieved_chunks_count': 0,
                 'response_time_ms': round((time.perf_counter() - t_pipeline_start) * 1000, 2),
-                'latency_breakdown': {'error': str(e)}
+                'latency_breakdown': {'retrieval_error': True},
             }
 
         retrieval_time_ms = round((time.perf_counter() - t_ret_start) * 1000, 2)
@@ -137,7 +137,8 @@ class RAGPipeline:
                     query=query,
                     retrieved_chunks=retrieved_chunks,
                     conversation_history=conversation_history,
-                    language=language
+                    language=language,
+                    user=user,
                 )
         except Exception as e:
             logger.error(f"[RAG-PIPELINE] LLM generation failure for query '{query}': {e}", exc_info=True)
@@ -168,8 +169,14 @@ class RAGPipeline:
         resolved_citations = cls._resolve_citations(generation_result, retrieved_chunks)
         citation_time_ms = round((time.perf_counter() - t_cit_start) * 1000, 2)
 
-        # 4. Knowledge Gap Recording
-        if insufficient_evidence and generation_result.get('evidence_status') == 'not_found':
+        # 4. Knowledge Gap Recording (strictly institutional scope only; never 'all' or personal)
+        if (
+            insufficient_evidence
+            and generation_result.get('evidence_status') == 'not_found'
+            and scope == 'institutional'
+            and not collection_id
+            and not document_id
+        ):
             cls._record_knowledge_gap(query, category_filter)
 
         total_latency_ms = round((time.perf_counter() - t_pipeline_start) * 1000, 2)
@@ -262,7 +269,8 @@ class RAGPipeline:
                 })
             else:
                 ans = "I couldn't find relevant information in your uploaded documents for this question."
-                cls._record_knowledge_gap(query, category_filter)
+                if scope == 'institutional' and not collection_id and not document_id:
+                    cls._record_knowledge_gap(query, category_filter)
                 yield ('token', ans)
                 yield ('complete', {
                     'answer': ans,
@@ -290,7 +298,8 @@ class RAGPipeline:
                 query=query,
                 retrieved_chunks=retrieved_chunks,
                 conversation_history=conversation_history,
-                language=language
+                language=language,
+                user=user,
             )
 
             for event_type, payload in stream_gen:

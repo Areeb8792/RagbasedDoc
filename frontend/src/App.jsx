@@ -10,6 +10,7 @@ import { LandingPage } from './pages/public/LandingPage';
 import { LoginPage } from './pages/auth/LoginPage';
 import { RegisterPage } from './pages/auth/RegisterPage';
 import { VerifyEmailPage } from './pages/auth/VerifyEmailPage';
+import { AdminMfaPage } from './pages/auth/AdminMfaPage';
 
 // Student Layout & Pages
 import { StudentLayout } from './components/layout/StudentLayout';
@@ -49,6 +50,7 @@ export function App() {
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
             <Route path="/verify-email" element={<VerifyEmailPage />} />
+            <Route path="/admin-mfa" element={<AdminMfaPage />} />
 
             {/* Student Protected Routes */}
             <Route

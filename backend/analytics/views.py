@@ -7,6 +7,7 @@ from datetime import timedelta
 
 from accounts.models import User
 from documents.models import Document
+from documents.services.ingestion import NON_TERMINAL_STATUSES
 from chat.models import Message
 from feedback.models import Feedback
 from .models import KnowledgeGap
@@ -16,6 +17,7 @@ from audit.services import log_audit_event
 
 class AdminAnalyticsOverviewView(APIView):
     permission_classes = [IsAdminRole]
+    throttle_scope = 'admin_heavy'
 
     def get(self, request):
         total_users = User.objects.count()
@@ -23,7 +25,7 @@ class AdminAnalyticsOverviewView(APIView):
 
         total_docs = Document.objects.count()
         indexed_docs = Document.objects.filter(document_status='indexed').count()
-        processing_docs = Document.objects.filter(document_status='processing').count()
+        processing_docs = Document.objects.filter(document_status__in=NON_TERMINAL_STATUSES).count()
         failed_docs = Document.objects.filter(document_status='failed').count()
 
         assistant_messages = Message.objects.filter(role='assistant')
@@ -69,6 +71,7 @@ class AdminAnalyticsOverviewView(APIView):
 
 class AdminAnalyticsQuestionsView(APIView):
     permission_classes = [IsAdminRole]
+    throttle_scope = 'admin_heavy'
 
     def get(self, request):
         # Category breakdown
@@ -100,6 +103,7 @@ class AdminKnowledgeGapListView(generics.ListAPIView):
     queryset = KnowledgeGap.objects.all().order_by('-frequency', '-updated_at')
     serializer_class = KnowledgeGapSerializer
     permission_classes = [IsAdminRole]
+    throttle_scope = 'admin_heavy'
 
 class AdminKnowledgeGapDetailView(generics.RetrieveUpdateAPIView):
     queryset = KnowledgeGap.objects.all()
@@ -117,3 +121,58 @@ class AdminKnowledgeGapDetailView(generics.RetrieveUpdateAPIView):
             metadata=request.data
         )
         return response
+
+
+class AdminOperationalMetricsView(APIView):
+    """
+    Admin-only operational & security telemetry endpoint reporting database/cache
+    health, ingestion queue depth, recent security counters, and daily AI usage/cost.
+    """
+    permission_classes = [IsAdminRole]
+    throttle_scope = 'admin_heavy'
+
+    def get(self, request):
+        from django.core.cache import cache
+        from django.db import connection
+        from audit.models import AuditLog
+        from rag.services.gemini_service import gemini_service
+
+        db_ok = False
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute('SELECT 1')
+                db_ok = True
+        except Exception:
+            db_ok = False
+
+        cache_ok = False
+        try:
+            cache.set('morpheus:metrics_probe', 'ok', timeout=10)
+            cache_ok = cache.get('morpheus:metrics_probe') == 'ok'
+        except Exception:
+            cache_ok = False
+
+        since_24h = timezone.now() - timedelta(hours=24)
+        recent_security = {
+            'login_failed_24h': AuditLog.objects.filter(timestamp__gte=since_24h, action='login_failed').count(),
+            'rate_limit_exceeded_24h': AuditLog.objects.filter(timestamp__gte=since_24h, action='rate_limit_exceeded').count(),
+            'authorization_denied_24h': AuditLog.objects.filter(timestamp__gte=since_24h, action='authorization_denied').count(),
+            'admin_mfa_rate_limited_24h': AuditLog.objects.filter(timestamp__gte=since_24h, action='admin_mfa_rate_limited').count(),
+            'admin_mfa_succeeded_24h': AuditLog.objects.filter(timestamp__gte=since_24h, action='admin_mfa_login_succeeded').count(),
+        }
+
+        queue_metrics = {
+            'pending_or_active': Document.objects.filter(document_status__in=NON_TERMINAL_STATUSES).count(),
+            'indexed': Document.objects.filter(document_status='indexed').count(),
+            'failed': Document.objects.filter(document_status='failed').count(),
+            'ocr_required': Document.objects.filter(document_status='ocr_required').count(),
+        }
+
+        return Response({
+            'status': 'healthy' if (db_ok and cache_ok) else 'degraded',
+            'database_connected': db_ok,
+            'cache_operational': cache_ok,
+            'ingestion_queue': queue_metrics,
+            'security_24h': recent_security,
+            'ai_usage_today': gemini_service.get_today_telemetry(),
+        })

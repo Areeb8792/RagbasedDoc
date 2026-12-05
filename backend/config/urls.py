@@ -53,7 +53,7 @@ urlpatterns = [
     path('api/docs/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
 
     # React Single Page Application (SPA) client routes
-    re_path(r'^(?:login|register|student|admin-portal|forgot-password|reset-password).*$', react_spa_view, name='react-spa'),
+    re_path(r'^(?:login|register|verify-email|admin-mfa|student|admin-portal|forgot-password|reset-password).*$', react_spa_view, name='react-spa'),
 ]
 
 if settings.DEBUG:

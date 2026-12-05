@@ -3,7 +3,7 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
 import { AmbientBackground } from '../../components/common/AmbientBackground';
-import { Eye, EyeOff, Loader2, ArrowRight, ShieldCheck, UserCheck } from 'lucide-react';
+import { Eye, EyeOff, Loader2, ArrowRight } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export const LoginPage = () => {
@@ -26,54 +26,65 @@ export const LoginPage = () => {
     setLoading(true);
     try {
       const data = await login(username.trim(), password);
+
+      if (data?.mfa_required) {
+        toast.success('Verification code dispatched to the administrator inbox.');
+        navigate('/admin-mfa', {
+          state: {
+            challengeId: data.challenge_id,
+            maskedEmail: data.masked_email,
+            resendCooldown: data.resend_cooldown || 60,
+            expiresIn: data.expires_in || 300,
+          },
+        });
+        return;
+      }
+
       toast.success(`Welcome back, ${data.user.first_name || data.user.username}!`);
 
-      if (data.user.role === 'admin' || data.user.role === 'superadmin' || data.user.is_staff) {
+      if (data.user.role === 'admin' || data.user.role === 'superadmin') {
         navigate('/admin');
       } else {
         const destination = location.state?.from?.pathname;
         navigate(destination && destination !== '/student' && destination !== '/student/' ? destination : '/student/chat');
       }
     } catch (err) {
-      const details = err.response?.data?.error?.details;
-      if (details?.code === 'EMAIL_NOT_VERIFIED') {
-        toast.error(details.message || 'Please verify your email before logging in.');
+      const details = err.response?.data?.error?.details || {};
+      const rawCode = details?.code;
+      const errCode = Array.isArray(rawCode) ? rawCode[0] : rawCode;
+      const rawDetail = details?.detail;
+      const detailMsg = Array.isArray(rawDetail) ? rawDetail[0] : rawDetail;
+
+      if (errCode === 'EMAIL_NOT_VERIFIED') {
+        const rawChallengeId = Array.isArray(details.challenge_id) ? details.challenge_id[0] : details.challenge_id;
+        const rawEmail = Array.isArray(details.email) ? details.email[0] : details.email;
+        const rawMasked = Array.isArray(details.masked_email) ? details.masked_email[0] : details.masked_email;
+        toast.error(detailMsg || 'Please verify your email before logging in.');
         navigate('/verify-email', {
           state: {
-            challengeId: details.challenge_id,
-            email: details.email,
-            maskedEmail: details.masked_email,
-            resendCooldown: details.resend_cooldown || 60,
-          }
+            challengeId: rawChallengeId,
+            email: rawEmail,
+            maskedEmail: rawMasked,
+            resendCooldown: 60,
+          },
         });
         return;
       }
 
-      const errorDetail = err.response?.data?.error?.details?.detail ||
-                          err.response?.data?.error?.message ||
-                          'Invalid username or password.';
+      const errorDetail =
+        detailMsg ||
+        err.response?.data?.error?.message ||
+        'Invalid username or password.';
       toast.error(errorDetail);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleQuickLogin = (userType) => {
-    if (userType === 'admin') {
-      setUsername('admin');
-      setPassword('AdminPass123!');
-    } else {
-      setUsername('student');
-      setPassword('StudentPass123!');
-    }
-  };
-
   return (
     <div className="min-h-screen bg-[#160E0A] text-[#FBF8F5] flex flex-col justify-between relative overflow-x-hidden font-sans">
-      {/* Flowing illuminated copper ribbons background */}
       <AmbientBackground />
 
-      {/* Top Header */}
       <div className="p-6 sm:p-8 flex items-center justify-between max-w-7xl w-full mx-auto relative z-10">
         <Link to="/" className="flex flex-col group">
           <div className="flex items-center gap-2.5">
@@ -89,7 +100,6 @@ export const LoginPage = () => {
         <ThemeToggle />
       </div>
 
-      {/* Main Form Card */}
       <div className="flex-1 flex items-center justify-center p-4 relative z-10">
         <div className="bg-gradient-to-br from-[#3E271C]/52 via-[#29170E]/60 to-[#1C1009]/68 backdrop-blur-2xl rounded-[24px] max-w-md w-full border border-[#FFDABE]/22 shadow-[0_16px_44px_-8px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,240,230,0.20)] p-8 sm:p-9 space-y-6">
           <div className="text-center space-y-2">
@@ -113,7 +123,8 @@ export const LoginPage = () => {
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="student or admin"
+                placeholder="username or email"
+                autoComplete="username"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-[#FFDABE]/16 bg-[#160D08]/85 backdrop-blur-md text-[#FBF8F5] text-sm focus:outline-none focus:border-[#EA7957]/70 shadow-inner transition-all placeholder-[#B6A095]"
                 required
               />
@@ -129,12 +140,14 @@ export const LoginPage = () => {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••••••"
+                  autoComplete="current-password"
                   className="w-full px-3.5 py-2.5 pr-10 rounded-xl border border-[#FFDABE]/16 bg-[#160D08]/85 backdrop-blur-md text-[#FBF8F5] text-sm focus:outline-none focus:border-[#EA7957]/70 shadow-inner transition-all placeholder-[#B6A095]"
                   required
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-[#B6A095] hover:text-[#FBF8F5] transition-colors p-1"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -161,31 +174,6 @@ export const LoginPage = () => {
             </button>
           </form>
 
-          {/* Quick Demo Credentials */}
-          <div className="pt-2 border-t border-[#FFDABE]/12">
-            <div className="text-[10px] font-mono uppercase text-[#B6A095] text-center mb-2.5">
-              Quick Demo Fill
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleQuickLogin('student')}
-                className="px-3 py-2 rounded-xl bg-[#2A1B14]/80 hover:bg-[#38241B] text-[#76C893] border border-[#76C893]/30 text-xs font-mono font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                <span>Demo Student</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickLogin('admin')}
-                className="px-3 py-2 rounded-xl bg-[#2A1B14]/80 hover:bg-[#38241B] text-[#EA7957] border border-[#EA7957]/30 text-xs font-mono font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Demo Admin</span>
-              </button>
-            </div>
-          </div>
-
           <div className="text-center text-xs text-[#DCCAC0]">
             Don't have an account?{' '}
             <Link to="/register" className="font-semibold text-[#EA7957] hover:underline">
@@ -195,7 +183,6 @@ export const LoginPage = () => {
         </div>
       </div>
 
-      {/* Footer */}
       <div className="p-6 text-center text-xs text-[#B6A095] relative z-10 font-mono">
         MORPHEUS KNOWLEDGE ARCHITECTURE // VERIFIED SECURE
       </div>

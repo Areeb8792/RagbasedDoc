@@ -7,7 +7,7 @@ import { User, Lock, Globe, Loader2, ShieldCheck } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export const StudentSettingsPage = () => {
-  const { user, updateUser } = useAuth();
+  const { user, updateUser, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
 
   const [profileForm, setProfileForm] = useState({
@@ -54,8 +54,9 @@ export const StudentSettingsPage = () => {
     setPasswordLoading(true);
     try {
       await authService.changePassword(passwordForm.old_password, passwordForm.new_password);
-      toast.success('Password changed successfully.');
+      toast.success('Password changed. Please sign in again.');
       setPasswordForm({ old_password: '', new_password: '', confirm_password: '' });
+      await logout();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to change password.');
     } finally {
