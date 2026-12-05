@@ -93,6 +93,7 @@ export const ChatPage = () => {
   const messagesEndRef = useRef(null);
   const textareaRef = useRef(null);
   const abortControllerRef = useRef(null);
+  const activeConvIdRef = useRef(null);
   const initialQuestionRef = useRef(null);
   const initialQuestionSentRef = useRef(false);
 
@@ -107,6 +108,7 @@ export const ChatPage = () => {
   const loadConversation = useCallback(async (conversationId) => {
     try {
       setLoading(true);
+      activeConvIdRef.current = conversationId;
       setCurrentConversationId(conversationId);
       setSearchParams({ id: conversationId });
       const detail = await chatService.getConversationDetail(conversationId);
@@ -128,21 +130,27 @@ export const ChatPage = () => {
     }
   }, [setSearchParams]);
 
-  // Load conversations on mount
+  // Load conversations on mount or explicit URL id change (skip mid-stream)
   useEffect(() => {
     const fetchConversations = async () => {
       try {
+        if (abortControllerRef.current) {
+          return;
+        }
+        const paramId = searchParams.get('id');
+        if (paramId && paramId === activeConvIdRef.current) {
+          return;
+        }
         const data = await chatService.getConversations();
         const convList = data.results || data || [];
         setConversations(convList);
 
-        const paramId = searchParams.get('id');
         if (paramId) {
           loadConversation(paramId);
         } else if (location.state?.initialQuestion && !initialQuestionSentRef.current) {
           initialQuestionSentRef.current = true;
           initialQuestionRef.current = location.state.initialQuestion;
-        } else if (convList.length > 0 && !currentConversationId) {
+        } else if (convList.length > 0 && !activeConvIdRef.current) {
           loadConversation(convList[0].id);
         }
       } catch (err) {
@@ -151,7 +159,8 @@ export const ChatPage = () => {
     };
 
     fetchConversations();
-  }, [searchParams, location.state, currentConversationId, loadConversation]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   // Load folders & detect route state or URL pinned folder/file
   useEffect(() => {
@@ -207,11 +216,12 @@ export const ChatPage = () => {
     try {
       const newConv = await chatService.createConversation('New Academic Inquiry');
       setConversations([newConv, ...conversations]);
+      activeConvIdRef.current = newConv.id;
       setCurrentConversationId(newConv.id);
       setMessages([]);
       setSearchParams({ id: newConv.id });
       toast.success('Started new inquiry.');
-    } catch (err) {
+    } catch {
       toast.error('Failed to initialize new conversation.');
     }
   };
@@ -331,6 +341,7 @@ export const ChatPage = () => {
         async (event) => {
           if (event.event === 'connected') {
             if (!currentConversationId && event.conversation_id) {
+              activeConvIdRef.current = event.conversation_id;
               setCurrentConversationId(event.conversation_id);
               setSearchParams({ id: event.conversation_id });
             }
@@ -384,6 +395,7 @@ export const ChatPage = () => {
             );
 
             if (!currentConversationId && event.conversation_id) {
+              activeConvIdRef.current = event.conversation_id;
               setCurrentConversationId(event.conversation_id);
               setSearchParams({ id: event.conversation_id });
             }
