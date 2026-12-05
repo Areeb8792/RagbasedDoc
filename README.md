@@ -372,12 +372,12 @@ pg_restore --clean --if-exists --no-owner --no-acl -d "$TARGET_DATABASE_URL_UNPO
 
 **2. Uploaded Document Storage (`/var/lib/morpheus/media` on EC2):**
 ```bash
-# Back up EC2 uploaded documents locally (preserving directory structure)
-ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo tar -C /var/lib/morpheus/media -czf - ." > morpheus-media-$(date +%Y%m%d).tar.gz
+# Back up EC2 uploaded documents locally over SSM (preserving directory structure)
+ssh morpheus-ssm "sudo tar -C /var/lib/morpheus/media -czf - ." > morpheus-media-$(date +%Y%m%d).tar.gz
 chmod 600 morpheus-media-*.tar.gz
 
-# Restore uploaded documents onto EC2
-ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo tar -xzf - -C /var/lib/morpheus/media && sudo chown -R morpheus:morpheus /var/lib/morpheus/media" < morpheus-media-YYYYMMDD.tar.gz
+# Restore uploaded documents onto EC2 over SSM
+ssh morpheus-ssm "sudo tar -xzf - -C /var/lib/morpheus/media && sudo chown -R morpheus:morpheus /var/lib/morpheus/media" < morpheus-media-YYYYMMDD.tar.gz
 ```
 
 ### Server Administration, Logs, SSL & Troubleshooting
@@ -405,6 +405,7 @@ ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo tar -xzf - -C /var
   sudo certbot renew --cert-name morpheus.weareeb.tech --dry-run --no-random-sleep-on-renew
   ```
 - **Common Troubleshooting**:
-  - *Dynamic IP / SSH connection timed out*: Use AWS SSM Session Manager (`ssh morpheus-ssm` or `aws ssm start-session --target i-03790b9801357020b --region ap-southeast-1`), which routes over AWS Systems Manager without relying on a changing workstation IP. EC2 uses IAM role `morpheus-prod-ec2-ssm-role` (instance profile `morpheus-prod-ec2-ssm-profile`, `AmazonSSMManagedInstanceCore`) and `amazon-ssm-agent`, while the workstation uses IAM user `morpheus-deploy` (`MorpheusWorkstationSSMPolicy`, temporary credentials via `aws login --remote --region ap-southeast-1` + `session-manager-plugin`); `deploy.sh` and `stage-release.sh` automatically prefer SSM (`MORPHEUS_TRANSPORT=auto`) when the instance is `Online`. Ensure Node.js `v20.19+` / `v20.20+` is active first in `PATH` when running `deploy.sh` or `stage-release.sh` so `vite`/`rolldown` native bindings resolve cleanly.
+  - *Dynamic IP / SSH connection*: Public inbound TCP port `22` is closed on `sg-01fc3110c590a5bad` (only HTTP `80` and HTTPS `443` remain open publicly), while internal `ssh.service` stays active on EC2 for AWS SSM tunneling. Use `ssh morpheus-ssm` or `aws ssm start-session --target i-03790b9801357020b --region ap-southeast-1` (`morpheus-prod-ec2-ssm-role` / `morpheus-prod-ec2-ssm-profile` on EC2; IAM user `morpheus-deploy` with `MorpheusWorkstationSSMPolicy` and temporary `aws login --remote --region ap-southeast-1` credentials locally). `deploy.sh` and `stage-release.sh` automatically prefer SSM (`MORPHEUS_TRANSPORT=auto`) when the instance is `Online`.
+  - *Node.js version for frontend builds*: `stage-release.sh` checks `node -v` inside its build subshell and automatically prepends a compatible Node.js (`>=20.19.0` or `>=22.0.0`, e.g., `~/.nvm/versions/node/v20.20.2/bin`) if an older binary appears earlier in `PATH`, without changing global `~/.local/bin/node` or other projects.
   - *`PermissionError` on HuggingFace/SentenceTransformer*: Do not invoke `manage.py` directly from `/home/ubuntu` without `runtime.env`; use `sudo morpheus-manage <command>`.
   - *Neon `pg_stat_ssl` & `pgvector` compatibility*: Neon terminates client TLS at its cloud proxy (`pgconn.ssl_in_use=True` with `sslmode=verify-full` and `channel_binding=require`), while `pg_stat_ssl` inside the compute pod reports `False`. Migration `0004_pgvector_embedding` handles `CREATE EXTENSION IF NOT EXISTS vector;` and `vector(384)` conversion on PostgreSQL while remaining a no-op on SQLite.

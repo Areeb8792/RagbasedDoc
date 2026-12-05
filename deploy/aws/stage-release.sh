@@ -21,7 +21,33 @@ find "$tmp/src" -type f -exec chmod 644 {} +
 if find "$tmp/src" -type f \( -name '.env*' ! -name '*.example' -o -name '*.pem' -o -name '*.key' -o -name '*.sqlite3' -o -path '*/media/*' ! -name '.gitkeep' \) -print -quit | grep -q .; then
     echo 'The source archive includes private configuration or runtime data. Staging stopped.' >&2; exit 1
 fi
+ensure_compatible_node_in_path() {
+    node_ok() {
+        local bin="$1" v maj min
+        [[ -x "$bin" ]] || return 1
+        v=$("$bin" -v 2>/dev/null || true)
+        [[ $v =~ ^v([0-9]+)\.([0-9]+)\. ]] || return 1
+        maj=${BASH_REMATCH[1]}
+        min=${BASH_REMATCH[2]}
+        (( (maj == 20 && min >= 19) || maj >= 22 ))
+    }
+    local cur="" dir
+    cur=$(command -v node || true)
+    if [[ -n "$cur" ]] && node_ok "$cur"; then
+        return 0
+    fi
+    for dir in "$HOME"/.nvm/versions/node/*/bin /usr/local/bin /usr/bin; do
+        if [[ -x "$dir/node" && -x "$dir/npm" ]] && node_ok "$dir/node"; then
+            export PATH="$dir:$PATH"
+            return 0
+        fi
+    done
+    echo "Node.js >=20.19.0 or >=22.0.0 with npm is required to build the frontend (found: ${cur:-none})." >&2
+    exit 1
+}
+
 (
+    ensure_compatible_node_in_path
     cd "$tmp/src/frontend"
     npm ci --no-audit --no-fund
     VITE_API_URL=/api/v1 npm run build
