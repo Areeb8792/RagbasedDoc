@@ -2,6 +2,7 @@
 from django.conf import settings
 from django.db import connection, transaction
 from django.contrib.auth import get_user_model
+from config.rls import rls_context
 from chat.models import Conversation
 from documents.models import Document, DocumentChunk
 from rag.services.embeddings import embedding_service
@@ -27,10 +28,11 @@ with transaction.atomic():
         )
         require(cursor.fetchone() == (f"vector({settings.EMBEDDING_DIMENSION})",),
                 "Live embedding column differs from the configured vector type. Inspect before migration.")
-    for model in (get_user_model(), Document, Conversation, DocumentChunk):
-        print(model._meta.label, model.objects.count())
-    names = list(Document.objects.exclude(stored_file="").exclude(stored_file__isnull=True)
-                 .values_list("stored_file", flat=True).order_by("pk"))
+    with rls_context(scope='management'):
+        for model in (get_user_model(), Document, Conversation, DocumentChunk):
+            print(model._meta.label, model.objects.count())
+        names = list(Document.objects.exclude(stored_file="").exclude(stored_file__isnull=True)
+                     .values_list("stored_file", flat=True).order_by("pk"))
 
 storage = Document._meta.get_field("stored_file").storage
 require(all(storage.exists(name) for name in names), "Source files missing in configured storage.")

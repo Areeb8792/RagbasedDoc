@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { documentService } from '../../services/documentService';
 import {
   Files,
@@ -47,7 +47,7 @@ export const DocumentManagementPage = () => {
   const [comparisonResult, setComparisonResult] = useState(null);
   const [comparing, setComparing] = useState(false);
 
-  const fetchDocs = async () => {
+  const fetchDocs = useCallback(async () => {
     setLoading(true);
     try {
       const params = {};
@@ -55,16 +55,16 @@ export const DocumentManagementPage = () => {
       if (search) params.search = search;
       const data = await documentService.getDocuments(params);
       setDocuments(data.results || data || []);
-    } catch (err) {
+    } catch {
       toast.error('Failed to load documents.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [statusFilter, search]);
 
   useEffect(() => {
     fetchDocs();
-  }, [statusFilter, search]);
+  }, [fetchDocs]);
 
   useEffect(() => {
     const activeStatuses = new Set(['uploaded', 'pending', 'extracting', 'chunking', 'generating_embeddings', 'indexing']);

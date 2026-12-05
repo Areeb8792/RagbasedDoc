@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { documentIntelligenceService } from '../../services/documentIntelligenceService';
 import {
@@ -91,7 +91,7 @@ export const MyDocumentsPage = () => {
   ];
 
   // Fetch Collections & Documents
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       const [collsData, docsData] = await Promise.all([
@@ -108,11 +108,11 @@ export const MyDocumentsPage = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedCollection]);
 
   useEffect(() => {
     loadData();
-  }, [selectedCollection]);
+  }, [loadData]);
 
   useEffect(() => {
     const activeStatuses = new Set(['uploaded', 'pending', 'extracting', 'chunking', 'generating_embeddings', 'indexing']);

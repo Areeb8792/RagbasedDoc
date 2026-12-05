@@ -5,6 +5,7 @@ from rest_framework.authentication import CSRFCheck
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import AuthenticationFailed
 
+from config.rls import set_rls_actor
 from .models import AuthSession
 
 
@@ -54,6 +55,7 @@ class MorpheusJWTAuthentication(JWTAuthentication):
 
         user = self.get_user(validated_token)
         self.validate_live_user_and_session(user, validated_token)
+        set_rls_actor(user)
         return (user, validated_token)
 
     @staticmethod

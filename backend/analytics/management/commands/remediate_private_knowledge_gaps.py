@@ -2,6 +2,7 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 from analytics.models import KnowledgeGap
 from chat.models import Message
+from config.rls import rls_context
 
 
 class Command(BaseCommand):
@@ -14,6 +15,10 @@ class Command(BaseCommand):
         parser.add_argument('--apply', action='store_true', help='Delete confirmed personal-scope contaminated KnowledgeGap rows.')
 
     def handle(self, *args, **options):
+        with rls_context(scope='management'):
+            self._run(options)
+
+    def _run(self, options):
         contaminated_ids = []
         for gap in KnowledgeGap.objects.all().only('id', 'query_text', 'frequency', 'status'):
             personal_match = Message.objects.filter(

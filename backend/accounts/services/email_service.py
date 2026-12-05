@@ -270,7 +270,7 @@ def send_otp_verification_email(
                     'html': html_content,
                     'text': plaintext_content
                 },
-                timeout=getattr(settings, 'EMAIL_TIMEOUT', 10)
+                timeout=getattr(settings, 'EMAIL_TIMEOUT', 10) or 10  # nosec B113 - explicit configurable timeout
             )
             if res.status_code in (200, 201):
                 logger.info(f"[EMAIL-SERVICE] Resend API accepted delivery: {res.json().get('id', 'N/A')}")

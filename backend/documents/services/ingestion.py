@@ -9,6 +9,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from config.rls import rls_context
 from documents.models import Document, DocumentChunk
 from .extractor import DocumentExtractor
 from .cleaner import TextCleaner
@@ -44,15 +45,16 @@ class DocumentIngestionPipeline:
     def recover_stale_ingestions(cls, timeout_seconds: int = None) -> int:
         cutoff_secs = timeout_seconds or int(getattr(settings, 'STALE_INGESTION_TIMEOUT_SECONDS', 300))
         cutoff = timezone.now() - timedelta(seconds=cutoff_secs)
-        stale_qs = Document.objects.filter(
-            document_status__in=NON_TERMINAL_STATUSES,
-            updated_at__lt=cutoff,
-        )
-        updated = stale_qs.update(
-            document_status='failed',
-            processing_error='Document ingestion timed out and was marked failed. Please retry reprocessing.',
-            updated_at=timezone.now(),
-        )
+        with rls_context(scope='celery_worker'):
+            stale_qs = Document.objects.filter(
+                document_status__in=NON_TERMINAL_STATUSES,
+                updated_at__lt=cutoff,
+            )
+            updated = stale_qs.update(
+                document_status='failed',
+                processing_error='Document ingestion timed out and was marked failed. Please retry reprocessing.',
+                updated_at=timezone.now(),
+            )
         if updated:
             logger.warning(f"[INGESTION] Recovered {updated} stale non-terminal ingestion job(s).")
         return updated

@@ -1,11 +1,13 @@
 import sys
 from django.apps import AppConfig
 from django.db.backends.signals import connection_created
+from config.rls import install_rls_wrapper_on_connection
 
 
 def _apply_postgres_session_guards(sender, connection, **kwargs):
     if connection.vendor != 'postgresql':
         return
+    install_rls_wrapper_on_connection(connection)
     # Skip migration, backup, or long-running Celery worker processes
     cmd = ' '.join(sys.argv).lower()
     if any(tok in cmd for tok in ('migrate', 'makemigrations', 'dumpdata', 'celery', 'test', 'backup_database')):

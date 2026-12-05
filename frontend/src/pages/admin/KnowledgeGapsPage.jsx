@@ -1,15 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { adminService } from '../../services/adminService';
 import {
-  HelpCircle,
-  AlertCircle,
   CheckCircle2,
-  Clock,
-  Plus,
-  Edit2,
   X,
-  Loader2,
-  Zap
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -26,21 +19,21 @@ export const KnowledgeGapsPage = () => {
   const [faqAnswer, setFaqAnswer] = useState('');
   const [faqCreating, setFaqCreating] = useState(false);
 
-  const fetchGaps = async () => {
+  const fetchGaps = useCallback(async () => {
     setLoading(true);
     try {
       const data = await adminService.getKnowledgeGaps();
       setGaps(data.results || data || []);
-    } catch (err) {
+    } catch {
       toast.error('Failed to load knowledge gaps.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchGaps();
-  }, []);
+  }, [fetchGaps]);
 
   const handleOpenEdit = (gap) => {
     setSelectedGap(gap);
@@ -60,7 +53,7 @@ export const KnowledgeGapsPage = () => {
       toast.success('Knowledge gap updated.');
       setSelectedGap(null);
       fetchGaps();
-    } catch (err) {
+    } catch {
       toast.error('Failed to update gap.');
     } finally {
       setSaving(false);
@@ -86,7 +79,7 @@ export const KnowledgeGapsPage = () => {
       setFaqModalGap(null);
       setFaqAnswer('');
       fetchGaps();
-    } catch (err) {
+    } catch {
       toast.error('Failed to create FAQ.');
     } finally {
       setFaqCreating(false);

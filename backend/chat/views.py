@@ -12,6 +12,8 @@ from rest_framework.filters import SearchFilter, OrderingFilter
 from django.conf import settings
 from django.db.models import Q
 
+from config.rls import rls_context
+
 logger = logging.getLogger(__name__)
 
 from .models import Conversation, Message, MessageCitation, SavedAnswer
@@ -334,133 +336,136 @@ class AskQuestionStreamView(APIView):
         past_messages = list(conversation.messages.exclude(id=user_message.id).order_by('-created_at')[:6])[::-1]
         history_payload = [{'role': m.role, 'content': m.content} for m in past_messages]
 
+        stream_user = request.user
+
         def sse_event_stream():
-            try:
-                # Initial connected event
-                init_data = json.dumps({
-                    'event': 'connected',
-                    'conversation_id': str(conversation.id),
-                    'conversation_title': conversation.title,
-                    'user_message_id': str(user_message.id)
-                })
-                yield f"data: {init_data}\n\n"
+            with rls_context(user=stream_user):
+                try:
+                    # Initial connected event
+                    init_data = json.dumps({
+                        'event': 'connected',
+                        'conversation_id': str(conversation.id),
+                        'conversation_title': conversation.title,
+                        'user_message_id': str(user_message.id)
+                    })
+                    yield f"data: {init_data}\n\n"
 
-                final_rag_output = None
-                for event_type, payload in RAGPipeline.execute_stream(
-                    query=question,
-                    user=request.user,
-                    conversation_history=history_payload,
-                    category_filter=category_filter,
-                    language=language,
-                    scope=active_scope,
-                    collection_id=active_collection,
-                    document_id=active_document
-                ):
-                    if event_type == 'status':
-                        event_payload = json.dumps({'event': 'status', 'stage': payload})
-                        yield f"data: {event_payload}\n\n"
-                    elif event_type == 'token':
-                        event_payload = json.dumps({'event': 'token', 'delta': payload})
-                        yield f"data: {event_payload}\n\n"
-                    elif event_type == 'complete':
-                        final_rag_output = payload
+                    final_rag_output = None
+                    for event_type, payload in RAGPipeline.execute_stream(
+                        query=question,
+                        user=stream_user,
+                        conversation_history=history_payload,
+                        category_filter=category_filter,
+                        language=language,
+                        scope=active_scope,
+                        collection_id=active_collection,
+                        document_id=active_document
+                    ):
+                        if event_type == 'status':
+                            event_payload = json.dumps({'event': 'status', 'stage': payload})
+                            yield f"data: {event_payload}\n\n"
+                        elif event_type == 'token':
+                            event_payload = json.dumps({'event': 'token', 'delta': payload})
+                            yield f"data: {event_payload}\n\n"
+                        elif event_type == 'complete':
+                            final_rag_output = payload
 
-                if not final_rag_output:
-                    final_rag_output = {
-                        'answer': 'No response generated.',
-                        'insufficient_evidence': True,
-                        'evidence_status': 'generation_error',
-                        'citations': [],
-                        'follow_up_questions': [],
-                        'response_time_ms': 0
-                    }
+                    if not final_rag_output:
+                        final_rag_output = {
+                            'answer': 'No response generated.',
+                            'insufficient_evidence': True,
+                            'evidence_status': 'generation_error',
+                            'citations': [],
+                            'follow_up_questions': [],
+                            'response_time_ms': 0
+                        }
 
-                raw_answer = (final_rag_output.get('answer') or '').strip()
-                if not raw_answer:
-                    if final_rag_output.get('insufficient_evidence'):
-                        raw_answer = "I couldn't find relevant information in your uploaded documents for this question."
-                    else:
-                        raw_answer = "No response content could be generated for this question. Please try asking again."
+                    raw_answer = (final_rag_output.get('answer') or '').strip()
+                    if not raw_answer:
+                        if final_rag_output.get('insufficient_evidence'):
+                            raw_answer = "I couldn't find relevant information in your uploaded documents for this question."
+                        else:
+                            raw_answer = "No response content could be generated for this question. Please try asking again."
 
-                # Persist assistant message
-                assistant_message = Message.objects.create(
-                    conversation=conversation,
-                    role='assistant',
-                    content=raw_answer,
-                    response_status='insufficient_evidence' if final_rag_output.get('insufficient_evidence') else 'success',
-                    insufficient_evidence=final_rag_output.get('insufficient_evidence', False),
-                    model_identifier=getattr(settings, 'GEMINI_MODEL', 'gemini-3.1-flash-lite'),
-                    response_time_ms=final_rag_output.get('response_time_ms', 0),
-                    follow_up_suggestions=final_rag_output.get('follow_up_questions', [])
-                )
+                    # Persist assistant message
+                    assistant_message = Message.objects.create(
+                        conversation=conversation,
+                        role='assistant',
+                        content=raw_answer,
+                        response_status='insufficient_evidence' if final_rag_output.get('insufficient_evidence') else 'success',
+                        insufficient_evidence=final_rag_output.get('insufficient_evidence', False),
+                        model_identifier=getattr(settings, 'GEMINI_MODEL', 'gemini-3.1-flash-lite'),
+                        response_time_ms=final_rag_output.get('response_time_ms', 0),
+                        follow_up_suggestions=final_rag_output.get('follow_up_questions', [])
+                    )
 
-                # Batch persist citations
-                citation_instances = []
-                raw_citations = final_rag_output.get('citations', [])
-                if raw_citations:
-                    doc_ids = [c['document_id'] for c in raw_citations if c.get('document_id')]
-                    chunk_ids = [c['chunk_id'] for c in raw_citations if c.get('chunk_id')]
+                    # Batch persist citations
+                    citation_instances = []
+                    raw_citations = final_rag_output.get('citations', [])
+                    if raw_citations:
+                        doc_ids = [c['document_id'] for c in raw_citations if c.get('document_id')]
+                        chunk_ids = [c['chunk_id'] for c in raw_citations if c.get('chunk_id')]
 
-                    doc_map = {str(k): v for k, v in Document.objects.in_bulk(doc_ids).items()}
-                    chunk_map = {str(c.id): c for c in DocumentChunk.objects.filter(id__in=chunk_ids)} if chunk_ids else {}
+                        doc_map = {str(k): v for k, v in Document.objects.in_bulk(doc_ids).items()}
+                        chunk_map = {str(c.id): c for c in DocumentChunk.objects.filter(id__in=chunk_ids)} if chunk_ids else {}
 
-                    for idx, citation_data in enumerate(raw_citations):
-                        try:
-                            doc_id = str(citation_data.get('document_id'))
-                            doc_instance = doc_map.get(doc_id)
-                            if not doc_instance:
+                        for idx, citation_data in enumerate(raw_citations):
+                            try:
+                                doc_id = str(citation_data.get('document_id'))
+                                doc_instance = doc_map.get(doc_id)
+                                if not doc_instance:
+                                    continue
+
+                                chunk_instance = None
+                                if citation_data.get('chunk_id'):
+                                    chunk_instance = chunk_map.get(str(citation_data['chunk_id']))
+
+                                citation_instances.append(MessageCitation(
+                                    message=assistant_message,
+                                    document=doc_instance,
+                                    document_chunk=chunk_instance,
+                                    citation_order=idx + 1,
+                                    page_number=citation_data.get('page_number'),
+                                    section_title=citation_data.get('section_title', '')[:255],
+                                    excerpt=citation_data.get('excerpt', ''),
+                                    similarity_score=citation_data.get('similarity', 0.0)
+                                ))
+                            except Exception as e:
+                                logger.warning(f"[SSE-STREAM] Citation serialization skipped: {e}")
                                 continue
 
-                            chunk_instance = None
-                            if citation_data.get('chunk_id'):
-                                chunk_instance = chunk_map.get(str(citation_data['chunk_id']))
+                        if citation_instances:
+                            MessageCitation.objects.bulk_create(citation_instances)
 
-                            citation_instances.append(MessageCitation(
-                                message=assistant_message,
-                                document=doc_instance,
-                                document_chunk=chunk_instance,
-                                citation_order=idx + 1,
-                                page_number=citation_data.get('page_number'),
-                                section_title=citation_data.get('section_title', '')[:255],
-                                excerpt=citation_data.get('excerpt', ''),
-                                similarity_score=citation_data.get('similarity', 0.0)
-                            ))
-                        except Exception as e:
-                            logger.warning(f"[SSE-STREAM] Citation serialization skipped: {e}")
-                            continue
+                    conversation.save()
 
-                    if citation_instances:
-                        MessageCitation.objects.bulk_create(citation_instances)
+                    serialized_assistant_message = MessageSerializer(
+                        assistant_message,
+                        context={'request': request}
+                    ).data
 
-                conversation.save()
+                    final_event = json.dumps({
+                        'event': 'complete',
+                        'conversation_id': str(conversation.id),
+                        'conversation_title': conversation.title,
+                        'message': serialized_assistant_message,
+                        'message_id': str(assistant_message.id),
+                        'answer': raw_answer,
+                        'content': raw_answer,
+                        'citations': serialized_assistant_message.get('citations', []),
+                        'follow_up_suggestions': final_rag_output.get('follow_up_questions', []),
+                        'insufficient_evidence': final_rag_output.get('insufficient_evidence', False),
+                        'evidence_status': final_rag_output.get('evidence_status', 'fully_supported'),
+                        'user_message_id': str(user_message.id),
+                        'response_time_ms': final_rag_output.get('response_time_ms', 0),
+                        'latency_breakdown_ms': final_rag_output.get('latency_breakdown', {})
+                    })
+                    yield f"data: {final_event}\n\n"
 
-                serialized_assistant_message = MessageSerializer(
-                    assistant_message,
-                    context={'request': request}
-                ).data
-
-                final_event = json.dumps({
-                    'event': 'complete',
-                    'conversation_id': str(conversation.id),
-                    'conversation_title': conversation.title,
-                    'message': serialized_assistant_message,
-                    'message_id': str(assistant_message.id),
-                    'answer': raw_answer,
-                    'content': raw_answer,
-                    'citations': serialized_assistant_message.get('citations', []),
-                    'follow_up_suggestions': final_rag_output.get('follow_up_questions', []),
-                    'insufficient_evidence': final_rag_output.get('insufficient_evidence', False),
-                    'evidence_status': final_rag_output.get('evidence_status', 'fully_supported'),
-                    'user_message_id': str(user_message.id),
-                    'response_time_ms': final_rag_output.get('response_time_ms', 0),
-                    'latency_breakdown_ms': final_rag_output.get('latency_breakdown', {})
-                })
-                yield f"data: {final_event}\n\n"
-
-            except Exception as stream_err:
-                logger.error(f"[SSE-STREAM] Exception in stream generation: {stream_err}", exc_info=True)
-                err_data = json.dumps({'event': 'error', 'error': 'An error occurred while generating the response.'})
-                yield f"data: {err_data}\n\n"
+                except Exception as stream_err:
+                    logger.error(f"[SSE-STREAM] Exception in stream generation: {stream_err}", exc_info=True)
+                    err_data = json.dumps({'event': 'error', 'error': 'An error occurred while generating the response.'})
+                    yield f"data: {err_data}\n\n"
 
         response = StreamingHttpResponse(sse_event_stream(), content_type='text/event-stream')
         response['Cache-Control'] = 'no-cache'

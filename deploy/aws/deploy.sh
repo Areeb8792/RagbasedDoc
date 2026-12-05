@@ -138,7 +138,7 @@ if [[ "$MODE" == "rollback" ]]; then
         ROLLBACK_REV=$(ssh "${SSH_OPTS[@]}" "$HOST" "
             for d in \$(ls -1dt /opt/morpheus/releases/*); do
                 r=\$(basename \"\$d\")
-                if [[ \"\$r\" != \"$active_rev\" && -f \"\$d/STAGED\" ]]; then
+                if [[ \"\$r\" != \"$active_rev\" && -f \"\$d/STAGED\" && -f \"\$d/backend/accounts/migrations/0004_exclusive_admin_mfa_and_sessions.py\" && -f \"\$d/backend/accounts/throttles.py\" && -f \"\$d/backend/config/rls.py\" ]]; then
                     echo \"\$r\"
                     break
                 fi
@@ -191,10 +191,21 @@ if [[ "$DO_MIGRATE" == true ]]; then
         set -euo pipefail
         rel=/opt/morpheus/releases/$new_rev
         cd \"\$rel/backend\"
-        set -a; . /etc/morpheus/runtime.env; set +a
-        sudo -u morpheus -- env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\${DJANGO_SETTINGS_MODULE:-settings_ec2}\" DEBUG=False \
-            HF_HOME=\"\${HF_HOME:-/var/lib/morpheus/models}\" HF_HUB_OFFLINE=1 MEDIA_ROOT=\"\${MEDIA_ROOT:-/var/lib/morpheus/media}\" \
-            \"\$rel/venv/bin/python\" manage.py migrate --noinput
+        set -a
+        . /etc/morpheus/runtime.env
+        [[ -f /etc/morpheus/migration.env ]] && . /etc/morpheus/migration.env
+        set +a
+        MIG_DB=\"\${MIGRATION_DATABASE_URL:-}\"
+        if [[ -n \"\$MIG_DB\" ]]; then
+            env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\${DJANGO_SETTINGS_MODULE:-settings_ec2}\" DEBUG=False \
+                DATABASE_URL=\"\$MIG_DB\" HF_HOME=\"\${HF_HOME:-/var/lib/morpheus/models}\" HF_HUB_OFFLINE=1 \
+                MEDIA_ROOT=\"\${MEDIA_ROOT:-/var/lib/morpheus/media}\" PYTHONDONTWRITEBYTECODE=1 \
+                \"\$rel/venv/bin/python\" manage.py migrate --noinput
+        else
+            sudo -u morpheus -- env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\${DJANGO_SETTINGS_MODULE:-settings_ec2}\" DEBUG=False \
+                HF_HOME=\"\${HF_HOME:-/var/lib/morpheus/models}\" HF_HUB_OFFLINE=1 MEDIA_ROOT=\"\${MEDIA_ROOT:-/var/lib/morpheus/media}\" \
+                \"\$rel/venv/bin/python\" manage.py migrate --noinput
+        fi
     '"
 else
     if ! ssh "${SSH_OPTS[@]}" "$HOST" "sudo bash -c '

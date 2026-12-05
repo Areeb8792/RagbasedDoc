@@ -1,15 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { adminService } from '../../services/adminService';
 import {
-  Users,
   Search,
   CheckCircle2,
   XCircle,
-  Shield,
-  UserCheck,
-  Edit2,
   X,
-  Loader2
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -24,7 +19,7 @@ export const UserManagementPage = () => {
   const [editIsActive, setEditIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const fetchUsers = async () => {
+  const fetchUsers = useCallback(async () => {
     setLoading(true);
     try {
       const params = {};
@@ -32,16 +27,16 @@ export const UserManagementPage = () => {
       if (roleFilter) params.role = roleFilter;
       const data = await adminService.getUsers(params);
       setUsers(data.results || data || []);
-    } catch (err) {
+    } catch {
       toast.error('Failed to load users.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [search, roleFilter]);
 
   useEffect(() => {
     fetchUsers();
-  }, [search, roleFilter]);
+  }, [fetchUsers]);
 
   const handleOpenEdit = (u) => {
     setEditUser(u);
@@ -164,7 +159,9 @@ export const UserManagementPage = () => {
                       )}
                     </td>
                     <td className="py-3.5 px-4 text-[#D4C2B8]/70 font-mono">
-                      {new Date(u.date_joined || u.created_at || Date.now()).toLocaleDateString().toUpperCase()}
+                      {u.date_joined || u.created_at
+                        ? new Date(u.date_joined || u.created_at).toLocaleDateString().toUpperCase()
+                        : '—'}
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       {u.role === 'admin' || u.role === 'superadmin' ? (

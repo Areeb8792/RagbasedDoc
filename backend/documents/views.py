@@ -21,6 +21,7 @@ from .serializers import (
     KnowledgeCollectionSerializer
 )
 from .services.ingestion import DocumentIngestionPipeline, NON_TERMINAL_STATUSES
+from config.rls import rls_context
 from .services.validators import sanitize_upload_filename, validate_uploaded_document_file
 from .services.conflict_detector import PolicyConflictDetector
 from rag.services.gemini_service import gemini_service
@@ -60,7 +61,8 @@ def _enforce_ingestion_quota(user, incoming_count: int = 1):
         resp['Retry-After'] = '30'
         return resp
 
-    total_queue = Document.objects.filter(document_status__in=NON_TERMINAL_STATUSES).count()
+    with rls_context(scope='admin_analytics'):
+        total_queue = Document.objects.filter(document_status__in=NON_TERMINAL_STATUSES).count()
     if total_queue + incoming_count > max_queue_depth:
         resp = Response(
             {

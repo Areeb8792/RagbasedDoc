@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { documentIntelligenceService } from '../../services/documentIntelligenceService';
 import {
@@ -71,9 +71,7 @@ export const FolderDetailsPage = () => {
     { label: 'Purple', value: '#8B5CF6' },
   ];
 
-  const iconOptions = ['folder', 'book', 'code', 'file-text', 'layers', 'database'];
-
-  const loadFolderAndDocuments = async () => {
+  const loadFolderAndDocuments = useCallback(async () => {
     try {
       setLoading(true);
       const [collsData, docsData] = await Promise.all([
@@ -104,11 +102,11 @@ export const FolderDetailsPage = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [folderId, navigate]);
 
   useEffect(() => {
     loadFolderAndDocuments();
-  }, [folderId]);
+  }, [loadFolderAndDocuments]);
 
   useEffect(() => {
     const activeStatuses = new Set(['uploaded', 'pending', 'extracting', 'chunking', 'generating_embeddings', 'indexing']);

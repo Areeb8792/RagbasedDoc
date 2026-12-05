@@ -3,8 +3,8 @@ set -Eeuo pipefail
 [[ $EUID == 0 && $(cat /sys/devices/virtual/dmi/id/board_asset_tag) == i-03790b9801357020b ]]
 [[ $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]]
 rev=$1
-if [[ $rev == cc90cbd0d2c034ed652ef422c56993166e560fb1 ]]; then
-    echo 'The reviewed revision lacks OTP and permits privileged public registration. Supply the corrected production revision.' >&2
+if [[ $rev == cc90cbd0d2c034ed652ef422c56993166e560fb1 || $rev == 055bd76481b53b412fe014cff2fb576e250d1cb7 ]]; then
+    echo 'Refusing activation of pre-hardening / vulnerable revision without mandatory MFA and RBAC controls.' >&2
     exit 1
 fi
 exec 9>/run/lock/morpheus-activate.lock
@@ -12,6 +12,17 @@ flock -n 9
 release=/opt/morpheus/releases/$rev
 current=/opt/morpheus/current
 [[ -f "$release/STAGED" ]] || { echo 'Stage and verify the candidate first.' >&2; exit 1; }
+for required_ctrl in \
+    "$release/backend/accounts/migrations/0004_exclusive_admin_mfa_and_sessions.py" \
+    "$release/backend/documents/migrations/0005_document_stored_file_and_chunk_nullability.py" \
+    "$release/backend/documents/migrations/0006_enable_postgresql_rls_policies.py" \
+    "$release/backend/accounts/throttles.py" \
+    "$release/backend/config/rls.py"; do
+    [[ -f "$required_ctrl" ]] || {
+        echo "Refusing rollback/activation of $rev: missing mandatory security control $(basename "$required_ctrl")." >&2
+        exit 1
+    }
+done
 cd "$release/backend"
 set -a
 . "$release/runtime.env"

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { adminService } from '../../services/adminService';
 import {
   ListCheck,
@@ -6,8 +6,6 @@ import {
   Edit2,
   Trash2,
   X,
-  CheckCircle2,
-  Loader2,
   Search,
   Zap
 } from 'lucide-react';
@@ -29,21 +27,21 @@ export const FaqManagementPage = () => {
   });
   const [saving, setSaving] = useState(false);
 
-  const fetchFaqs = async () => {
+  const fetchFaqs = useCallback(async () => {
     setLoading(true);
     try {
       const data = await adminService.getFaqs();
       setFaqs(data.results || data || []);
-    } catch (err) {
+    } catch {
       toast.error('Failed to load FAQs.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchFaqs();
-  }, []);
+  }, [fetchFaqs]);
 
   const handleOpenCreate = () => {
     setEditingFaq(null);

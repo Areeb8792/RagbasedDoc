@@ -61,6 +61,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'config.rls.RLSSessionMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -95,6 +96,7 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = 'UTC'
+CELERY_TASK_IGNORE_RESULT = True
 CELERY_TASK_ACKS_LATE = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_TASK_REJECT_ON_WORKER_LOST = True
@@ -239,6 +241,7 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
+CELERY_TASK_IGNORE_RESULT = True
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -251,9 +254,9 @@ REST_FRAMEWORK = {
         'rest_framework.permissions.IsAuthenticated',
     ),
     'DEFAULT_THROTTLE_CLASSES': (
-        'rest_framework.throttling.AnonRateThrottle',
-        'rest_framework.throttling.UserRateThrottle',
-        'rest_framework.throttling.ScopedRateThrottle',
+        'accounts.throttles.ResilientAnonRateThrottle',
+        'accounts.throttles.ResilientUserRateThrottle',
+        'accounts.throttles.ResilientScopedRateThrottle',
     ),
     'DEFAULT_THROTTLE_RATES': {
         'anon': os.getenv('THROTTLE_ANON_RATE', '100/minute'),
@@ -338,6 +341,8 @@ DOCUMENT_PARSER_TIMEOUT_SECONDS = int(os.getenv('DOCUMENT_PARSER_TIMEOUT_SECONDS
 MAX_PDF_PAGES = int(os.getenv('MAX_PDF_PAGES', '400'))
 MAX_EXTRACTED_CHARS = int(os.getenv('MAX_EXTRACTED_CHARS', '2000000'))
 ALLOWED_UPLOAD_EXTENSIONS = ['.pdf', '.docx', '.pptx', '.txt', '.md']
+ENABLE_CLAMAV_SCAN = os.getenv('ENABLE_CLAMAV_SCAN', 'False').lower() in ('true', '1', 'yes')
+CLAMD_SOCKET_PATH = os.getenv('CLAMD_SOCKET_PATH', '/var/run/clamav/clamd.ctl')
 TRUSTED_PROXY_COUNT = int(os.getenv('TRUSTED_PROXY_COUNT', '1'))
 AUDIT_LOG_RETENTION_DAYS = int(os.getenv('AUDIT_LOG_RETENTION_DAYS', '180'))
 

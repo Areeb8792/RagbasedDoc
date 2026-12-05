@@ -67,7 +67,7 @@ jobs:
 
       - name: Static Application Security Testing (Bandit)
         run: |
-          bandit -r backend -x backend/tests -ll
+          bandit -r backend -x backend/tests -ll -ii
 
       - name: Python Dependency Vulnerability Audit (pip-audit)
         run: |

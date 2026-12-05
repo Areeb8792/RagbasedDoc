@@ -1,4 +1,5 @@
 import io
+import logging
 import os
 import re
 import uuid
@@ -17,6 +18,7 @@ MAX_ARCHIVE_ENTRIES = 2000
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MB
 MAX_ZIP_BOMB_RATIO = 100
 MAX_XML_SCAN_BYTES = 512 * 1024
+logger = logging.getLogger(__name__)
 
 _BLOCKED_MAGIC_PREFIXES = (
     b'MZ',           # PE/DOS executable / DLL
@@ -24,6 +26,41 @@ _BLOCKED_MAGIC_PREFIXES = (
     b'#!/',          # Shell/script shebang
     b'#! /',
 )
+
+_DANGEROUS_PDF_TOKENS_RE = re.compile(
+    rb'/(?:JavaScript|JS|Launch|RichMedia|EmbeddedFile|SubmitForm|ImportData)\b'
+)
+_SUSPICIOUS_RELS_TARGET_RE = re.compile(
+    rb'TargetMode=["\']External["\'][^>]*Target=["\']\s*(?:file:|smb:|ftp:|\\\\|javascript:|vbscript:)',
+    re.IGNORECASE,
+)
+
+
+def scan_uploaded_file_for_malware(uploaded_file) -> None:
+    """
+    Optional external ClamAV socket hook (disabled by default on 1.9 GiB EC2 hosts
+    because clamav databases require ~1.2-1.6 GiB RAM). Active-content and polyglot
+    inspection runs synchronously on all uploads inside <5 MiB memory.
+    """
+    if not getattr(settings, 'ENABLE_CLAMAV_SCAN', False):
+        return
+    socket_path = getattr(settings, 'CLAMD_SOCKET_PATH', '/var/run/clamav/clamd.ctl')
+    try:
+        import clamd
+        cd = clamd.ClamdUnixSocket(path=socket_path)
+        pos = uploaded_file.tell() if hasattr(uploaded_file, 'tell') else 0
+        uploaded_file.seek(0)
+        res = cd.instream(uploaded_file)
+        uploaded_file.seek(pos)
+        status = res.get('stream', ('OK', None)) if isinstance(res, dict) else ('OK', None)
+        if status[0] == 'FOUND':
+            raise ValidationError(f"Uploaded file rejected by malware scanner ({status[1]}).")
+    except ValidationError:
+        raise
+    except ImportError:
+        logger.warning('[UPLOAD-SCAN] ENABLE_CLAMAV_SCAN=True but clamd package is not installed.')
+    except Exception as exc:
+        raise ValidationError('Malware scanning service is unavailable; upload rejected fail-closed.') from exc
 
 
 def sanitize_upload_filename(filename: str) -> Tuple[str, str]:
@@ -70,12 +107,15 @@ def _validate_pdf_bytes(uploaded_file) -> None:
     if b'%PDF-' not in header[:1024]:
         raise ValidationError('Invalid PDF file signature (%PDF- header missing).')
 
+    uploaded_file.seek(0)
+    raw = uploaded_file.read()
+    uploaded_file.seek(0)
+    if _DANGEROUS_PDF_TOKENS_RE.search(raw):
+        raise ValidationError('PDF active scripting, launch actions, or embedded payload objects are prohibited.')
+
     # Verify structural readability when PyMuPDF is installed without unbounded parsing
     try:
         import fitz
-        uploaded_file.seek(0)
-        raw = uploaded_file.read()
-        uploaded_file.seek(0)
         doc = fitz.open(stream=raw, filetype='pdf')
         try:
             max_pages = getattr(settings, 'MAX_PDF_PAGES', 400)
@@ -134,12 +174,21 @@ def _validate_ooxml_archive(uploaded_file, ext: str) -> None:
             if ext == '.pptx' and 'ppt/presentation.xml' not in names:
                 raise ValidationError('Invalid .PPTX package structure.')
 
-            # Check XML members for dangerous DTD / XXE constructs
+            # Reject VBA macros, ActiveX controls, embedded binaries, XML DTD/XXE, and unsafe external links
             for info in infos:
-                if info.filename.lower().endswith('.xml') and info.file_size <= MAX_XML_SCAN_BYTES:
+                lower_name = info.filename.lower()
+                if lower_name.endswith('vbaproject.bin') or '/activex/' in lower_name:
+                    raise ValidationError(f'Macro or ActiveX payloads inside {ext.upper()} archives are prohibited.')
+                if '/embeddings/' in lower_name and info.file_size <= 5 * 1024 * 1024:
+                    member_bytes = zf.read(info.filename)
+                    if any(member_bytes.lstrip().startswith(sig) for sig in _BLOCKED_MAGIC_PREFIXES):
+                        raise ValidationError('Embedded executable binary detected inside document archive.')
+                if (lower_name.endswith('.xml') or lower_name.endswith('.rels')) and info.file_size <= MAX_XML_SCAN_BYTES:
                     chunk = zf.read(info.filename)
                     if re.search(rb'<!(?:DOCTYPE|ENTITY)\b', chunk, re.IGNORECASE):
                         raise ValidationError('Unsafe XML DTD/ENTITY declaration detected in archive.')
+                    if lower_name.endswith('.rels') and _SUSPICIOUS_RELS_TARGET_RE.search(chunk):
+                        raise ValidationError('Unsafe external relationship URI detected in document archive.')
     except ValidationError:
         raise
     except zipfile.BadZipFile:
@@ -191,5 +240,6 @@ def validate_uploaded_document_file(uploaded_file) -> Tuple[str, str]:
     elif ext in ('.txt', '.md'):
         _validate_plain_text(uploaded_file)
 
+    scan_uploaded_file_for_malware(uploaded_file)
     uploaded_file.seek(0)
     return safe_name, ext.lstrip('.')

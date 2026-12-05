@@ -1,12 +1,14 @@
 import time
 import logging
 import concurrent.futures
+import contextvars
 import numpy as np
 from datetime import date
 from typing import List, Dict, Any, Optional
 from django.conf import settings
 from django.db import connections
 from django.db.models import Q
+from config.rls import rls_context
 from documents.models import Document, DocumentChunk
 from .embeddings import embedding_service
 from .cache_service import cache_service
@@ -59,6 +61,25 @@ class HybridRetriever:
         return list(qs.values_list('title', flat=True)[:5])
 
     def retrieve(
+        self,
+        query: str,
+        user=None,
+        category_filter: str = None,
+        scope: str = 'all',
+        collection_id: str = None,
+        document_id: str = None
+    ) -> List[Dict[str, Any]]:
+        with rls_context(user=user):
+            return self._retrieve_scoped(
+                query=query,
+                user=user,
+                category_filter=category_filter,
+                scope=scope,
+                collection_id=collection_id,
+                document_id=document_id,
+            )
+
+    def _retrieve_scoped(
         self,
         query: str,
         user=None,
@@ -193,8 +214,10 @@ class HybridRetriever:
                     connections.close_all()
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-                future_dense = executor.submit(_run_dense)
-                future_sparse = executor.submit(_run_sparse)
+                ctx_dense = contextvars.copy_context()
+                ctx_sparse = contextvars.copy_context()
+                future_dense = executor.submit(ctx_dense.run, _run_dense)
+                future_sparse = executor.submit(ctx_sparse.run, _run_sparse)
                 vector_results = future_dense.result()
                 keyword_results = future_sparse.result()
 

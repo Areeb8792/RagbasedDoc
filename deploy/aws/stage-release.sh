@@ -58,7 +58,8 @@ mv "$tmp/src/frontend/dist" "$tmp/bundle/frontend/dist"
 cp "$kit"/{stage-on-host.sh,preflight.py,wsgi_ec2.py,settings_ec2.py,runtime.env,morpheus.service,morpheus-celery.service,nginx-site.conf,nginx-ratelimit.conf,journald.conf} "$tmp/bundle/"
 rev=$(tar -C "$tmp/bundle" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | sha256sum | cut -c1-40)
 printf '%s\n' "$rev" > "$tmp/bundle/REVISION"
-echo "Working-tree release: $rev"
+git -C "$repo" rev-parse HEAD > "$tmp/bundle/GIT_COMMIT" 2>/dev/null || echo "unknown" > "$tmp/bundle/GIT_COMMIT"
+echo "Working-tree release: $rev (git=$(cat "$tmp/bundle/GIT_COMMIT"))"
 if [[ ${2:-} == --build-only ]]; then
     install -d -m 700 "$kit/releases"
     archive=$(mktemp "$kit/releases/.candidate.XXXXXXXX")

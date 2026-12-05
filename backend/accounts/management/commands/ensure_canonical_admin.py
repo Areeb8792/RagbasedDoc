@@ -1,5 +1,6 @@
 import getpass
 from django.conf import settings
+from config.rls import rls_context
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
@@ -36,6 +37,10 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        with rls_context(scope='management'):
+            self._run_canonical_admin(options)
+
+    def _run_canonical_admin(self, options):
         canonical_username = getattr(settings, 'CANONICAL_ADMIN_USERNAME', 'admin').strip()
         canonical_email = getattr(settings, 'CANONICAL_ADMIN_EMAIL', 'sayyedareeb90@gmail.com').strip().lower()
 

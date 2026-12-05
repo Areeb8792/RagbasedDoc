@@ -153,7 +153,7 @@ export const chatService = {
       try {
         const data = JSON.parse(buffer.trim().slice(6));
         if (onEvent) onEvent(data);
-      } catch (e) {
+      } catch {
         // ignore trailing
       }
     }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation, useSearchParams, useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import { chatService } from '../../services/chatService';
@@ -93,6 +93,8 @@ export const ChatPage = () => {
   const messagesEndRef = useRef(null);
   const textareaRef = useRef(null);
   const abortControllerRef = useRef(null);
+  const initialQuestionRef = useRef(null);
+  const initialQuestionSentRef = useRef(false);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -101,6 +103,30 @@ export const ChatPage = () => {
   useEffect(() => {
     scrollToBottom();
   }, [messages, loading]);
+
+  const loadConversation = useCallback(async (conversationId) => {
+    try {
+      setLoading(true);
+      setCurrentConversationId(conversationId);
+      setSearchParams({ id: conversationId });
+      const detail = await chatService.getConversationDetail(conversationId);
+      setMessages(detail.messages || []);
+      if (detail.collection) {
+        setSelectedFolder(detail.collection);
+      } else {
+        setSelectedFolder(null);
+      }
+      if (detail.document) {
+        setSelectedFile(detail.document);
+      } else {
+        setSelectedFile(null);
+      }
+    } catch {
+      toast.error('Could not load session messages.');
+    } finally {
+      setLoading(false);
+    }
+  }, [setSearchParams]);
 
   // Load conversations on mount
   useEffect(() => {
@@ -113,8 +139,9 @@ export const ChatPage = () => {
         const paramId = searchParams.get('id');
         if (paramId) {
           loadConversation(paramId);
-        } else if (location.state?.initialQuestion) {
-          handleSendQuestion(location.state.initialQuestion);
+        } else if (location.state?.initialQuestion && !initialQuestionSentRef.current) {
+          initialQuestionSentRef.current = true;
+          initialQuestionRef.current = location.state.initialQuestion;
         } else if (convList.length > 0 && !currentConversationId) {
           loadConversation(convList[0].id);
         }
@@ -124,7 +151,7 @@ export const ChatPage = () => {
     };
 
     fetchConversations();
-  }, [searchParams]);
+  }, [searchParams, location.state, currentConversationId, loadConversation]);
 
   // Load folders & detect route state or URL pinned folder/file
   useEffect(() => {
@@ -175,30 +202,6 @@ export const ChatPage = () => {
       setFolderDocuments([]);
     }
   }, [selectedFolder?.id]);
-
-  const loadConversation = async (conversationId) => {
-    try {
-      setLoading(true);
-      setCurrentConversationId(conversationId);
-      setSearchParams({ id: conversationId });
-      const detail = await chatService.getConversationDetail(conversationId);
-      setMessages(detail.messages || []);
-      if (detail.collection) {
-        setSelectedFolder(detail.collection);
-      } else {
-        setSelectedFolder(null);
-      }
-      if (detail.document) {
-        setSelectedFile(detail.document);
-      } else {
-        setSelectedFile(null);
-      }
-    } catch (err) {
-      toast.error('Could not load session messages.');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleNewConversation = async () => {
     try {
@@ -481,6 +484,15 @@ export const ChatPage = () => {
       abortControllerRef.current = null;
     }
   };
+
+  useEffect(() => {
+    if (initialQuestionRef.current && !loading) {
+      const pendingQuestion = initialQuestionRef.current;
+      initialQuestionRef.current = null;
+      handleSendQuestion(pendingQuestion);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversations]);
 
   const handleCopyMessage = (text) => {
     navigator.clipboard.writeText(text);
