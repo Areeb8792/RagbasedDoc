@@ -2,6 +2,7 @@ import logging
 import json
 import time
 import uuid
+from django.core.serializers.json import DjangoJSONEncoder
 from rest_framework import generics, status, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -459,7 +460,7 @@ class AskQuestionStreamView(APIView):
                         'user_message_id': str(user_message.id),
                         'response_time_ms': final_rag_output.get('response_time_ms', 0),
                         'latency_breakdown_ms': final_rag_output.get('latency_breakdown', {})
-                    })
+                    }, cls=DjangoJSONEncoder)
                     yield f"data: {final_event}\n\n"
 
                 except Exception as stream_err:

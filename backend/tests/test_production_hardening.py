@@ -436,3 +436,66 @@ class ProductionHardeningTests(TestCase):
             for table_name, enabled in rows.items():
                 self.assertTrue(enabled, f"Expected PostgreSQL RLS enabled on {table_name}")
 
+    def test_sse_streaming_complete_event_serializes_uuid_citations_cleanly(self):
+        import json
+        from documents.models import DocumentChunk
+
+        doc = Document.objects.create(
+            title='SSE Citation Doc',
+            original_filename='sse.txt',
+            is_personal=True,
+            visibility='private',
+            uploaded_by=self.alice,
+            document_status='indexed',
+        )
+        chunk = DocumentChunk.objects.create(
+            document=doc,
+            chunk_index=0,
+            page_number=1,
+            section_title='Canary',
+            content='Canary token is SSE-UUID-CHECK-42.',
+            embedding=[0.1] * 384,
+        )
+        fake_events = [
+            ('status', 'Generating answer...'),
+            ('token', 'Canary token is SSE-UUID-CHECK-42.'),
+            ('complete', {
+                'answer': 'Canary token is SSE-UUID-CHECK-42 [Source: source_1].',
+                'insufficient_evidence': False,
+                'evidence_status': 'fully_supported',
+                'citations': [{
+                    'source_id': 'source_1',
+                    'document_id': str(doc.id),
+                    'document_title': doc.title,
+                    'document_version': 1,
+                    'category': 'Personal Research',
+                    'chunk_id': str(chunk.id),
+                    'page_number': 1,
+                    'section_title': 'Canary',
+                    'excerpt': 'Canary token is SSE-UUID-CHECK-42.',
+                    'similarity': 0.99,
+                }],
+                'follow_up_questions': [],
+                'response_time_ms': 12,
+                'latency_breakdown': {},
+            }),
+        ]
+
+        self.client.force_authenticate(user=self.alice)
+        with patch('chat.views.RAGPipeline.execute_stream', return_value=iter(fake_events)):
+            res = self.client.post(
+                reverse('chat-ask-stream'),
+                {'question': 'What is the SSE canary?', 'scope': 'personal_all'},
+                format='json',
+            )
+            self.assertEqual(res.status_code, status.HTTP_200_OK)
+            raw_sse = b''.join(res.streaming_content).decode('utf-8')
+            self.assertNotIn('"event": "error"', raw_sse)
+            self.assertIn('"event": "complete"', raw_sse)
+            complete_lines = [ln for ln in raw_sse.splitlines() if '"event": "complete"' in ln]
+            self.assertEqual(len(complete_lines), 1)
+            payload = json.loads(complete_lines[0].replace('data: ', '', 1))
+            self.assertEqual(len(payload['citations']), 1)
+            self.assertEqual(payload['citations'][0]['document_title'], doc.title)
+
+
