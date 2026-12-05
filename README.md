@@ -382,11 +382,11 @@ ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo tar -xzf - -C /var
 
 ### Server Administration, Logs, SSL & Troubleshooting
 
-- **Django Management Commands (`morpheus-manage`)**: Always use the production wrapper `/usr/local/sbin/morpheus-manage` on EC2 so `settings_ec2`, `/etc/morpheus/runtime.env`, `HF_HOME`, `HF_HUB_OFFLINE=1`, and `MEDIA_ROOT` are inherited automatically:
+- **Django Management Commands (`morpheus-manage`)**: Always use the production wrapper `/usr/local/sbin/morpheus-manage` on EC2 so `settings_ec2`, `/etc/morpheus/runtime.env`, `HF_HOME`, `HF_HUB_OFFLINE=1`, and `MEDIA_ROOT` are inherited automatically (works over SSM via `ssh -t morpheus-ssm` or direct SSH):
   ```bash
-  ssh -4 -t -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo morpheus-manage changepassword admin"
-  ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo morpheus-manage check"
-  ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo morpheus-manage migrate --check"
+  ssh -t morpheus-ssm "sudo morpheus-manage changepassword admin"
+  ssh morpheus-ssm "sudo morpheus-manage check"
+  ssh morpheus-ssm "sudo morpheus-manage migrate --check"
   ```
 - **Service Restart & Status**:
   ```bash
@@ -405,6 +405,6 @@ ssh -4 -i ~/Downloads/morpheus.pem ubuntu@13.215.85.186 "sudo tar -xzf - -C /var
   sudo certbot renew --cert-name morpheus.weareeb.tech --dry-run --no-random-sleep-on-renew
   ```
 - **Common Troubleshooting**:
-  - *Dynamic IP / SSH connection timed out*: Use AWS SSM Session Manager (`ssh morpheus-ssm` or `aws ssm start-session --target i-03790b9801357020b --region ap-southeast-1`) once `MorpheusEC2SSMRole` (`AmazonSSMManagedInstanceCore`) and local AWS credentials are configured; `deploy.sh` and `stage-release.sh` automatically prefer SSM (`MORPHEUS_TRANSPORT=auto`) when the instance is `Online` in SSM. Otherwise update TCP `22` in security group `sg-01fc3110c590a5bad` to your current IPv4 (`curl -4 https://checkip.amazonaws.com`).
+  - *Dynamic IP / SSH connection timed out*: Use AWS SSM Session Manager (`ssh morpheus-ssm` or `aws ssm start-session --target i-03790b9801357020b --region ap-southeast-1`), which routes over AWS Systems Manager without relying on a changing workstation IP. EC2 uses IAM role `morpheus-prod-ec2-ssm-role` (instance profile `morpheus-prod-ec2-ssm-profile`, `AmazonSSMManagedInstanceCore`) and `amazon-ssm-agent`, while the workstation uses IAM user `morpheus-deploy` (`MorpheusWorkstationSSMPolicy`, temporary credentials via `aws login --remote --region ap-southeast-1` + `session-manager-plugin`); `deploy.sh` and `stage-release.sh` automatically prefer SSM (`MORPHEUS_TRANSPORT=auto`) when the instance is `Online`. Ensure Node.js `v20.19+` / `v20.20+` is active first in `PATH` when running `deploy.sh` or `stage-release.sh` so `vite`/`rolldown` native bindings resolve cleanly.
   - *`PermissionError` on HuggingFace/SentenceTransformer*: Do not invoke `manage.py` directly from `/home/ubuntu` without `runtime.env`; use `sudo morpheus-manage <command>`.
   - *Neon `pg_stat_ssl` & `pgvector` compatibility*: Neon terminates client TLS at its cloud proxy (`pgconn.ssl_in_use=True` with `sslmode=verify-full` and `channel_binding=require`), while `pg_stat_ssl` inside the compute pod reports `False`. Migration `0004_pgvector_embedding` handles `CREATE EXTENSION IF NOT EXISTS vector;` and `vector(384)` conversion on PostgreSQL while remaining a no-op on SQLite.
