@@ -53,6 +53,8 @@ api.interceptors.response.use(
       !url.includes('/auth/login/') &&
       !url.includes('/auth/refresh/') &&
       !url.includes('/auth/admin/verify-login-otp/') &&
+      !url.includes('/auth/forgot-password/') &&
+      !url.includes('/auth/reset-password/') &&
       !url.includes('/auth/logout/')
     ) {
       originalRequest._retry = true;
@@ -73,7 +75,7 @@ api.interceptors.response.use(
         return api(originalRequest);
       } catch (refreshErr) {
         localStorage.removeItem('user');
-        const publicPaths = ['/', '/login', '/register', '/verify-email', '/admin-mfa'];
+        const publicPaths = ['/', '/login', '/register', '/verify-email', '/admin-mfa', '/forgot-password'];
         if (typeof window !== 'undefined' && !publicPaths.includes(window.location.pathname)) {
           window.location.href = '/login?expired=1';
         }

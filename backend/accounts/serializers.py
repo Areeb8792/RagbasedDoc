@@ -405,6 +405,49 @@ class ChangePasswordSerializer(serializers.Serializer):
         return value
 
 
+class ForgotPasswordRequestSerializer(serializers.Serializer):
+    email = serializers.EmailField(required=True, max_length=254)
+
+    def validate_email(self, value):
+        return (value or '').strip().lower()
+
+
+class PasswordResetVerifyOtpSerializer(serializers.Serializer):
+    email = serializers.EmailField(required=True, max_length=254)
+    otp = serializers.CharField(required=True, min_length=6, max_length=6)
+
+    def validate_email(self, value):
+        return (value or '').strip().lower()
+
+    def validate_otp(self, value):
+        val = (value or '').strip()
+        if not val.isdigit() or len(val) != 6:
+            raise serializers.ValidationError("Verification code must be exactly 6 digits.")
+        return val
+
+
+class PasswordResetResendOtpSerializer(serializers.Serializer):
+    email = serializers.EmailField(required=True, max_length=254)
+
+    def validate_email(self, value):
+        return (value or '').strip().lower()
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    reset_token = serializers.CharField(required=True, write_only=True, max_length=256)
+    email = serializers.EmailField(required=False, allow_blank=True, max_length=254)
+    new_password = serializers.CharField(required=True, min_length=8, write_only=True)
+    new_password_confirm = serializers.CharField(required=True, min_length=8, write_only=True)
+
+    def validate_email(self, value):
+        return (value or '').strip().lower()
+
+    def validate(self, attrs):
+        if attrs.get('new_password') != attrs.get('new_password_confirm'):
+            raise serializers.ValidationError({"new_password_confirm": ["Passwords do not match."]})
+        return attrs
+
+
 class AdminUserManagementSerializer(serializers.ModelSerializer):
     """
     Administrator directory serializer:

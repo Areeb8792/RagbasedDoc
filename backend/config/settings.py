@@ -266,6 +266,9 @@ REST_FRAMEWORK = {
         'otp_verify': os.getenv('THROTTLE_OTP_VERIFY_RATE', '10/minute'),
         'otp_resend': os.getenv('THROTTLE_OTP_RESEND_RATE', '5/minute'),
         'password_change': os.getenv('THROTTLE_PASSWORD_CHANGE_RATE', '5/minute'),
+        'password_reset_request': os.getenv('THROTTLE_PASSWORD_RESET_REQUEST_RATE', '10/minute'),
+        'password_reset_verify': os.getenv('THROTTLE_PASSWORD_RESET_VERIFY_RATE', '15/minute'),
+        'password_reset_confirm': os.getenv('THROTTLE_PASSWORD_RESET_CONFIRM_RATE', '10/minute'),
         'admin_mfa': os.getenv('THROTTLE_ADMIN_MFA_RATE', '10/minute'),
         'chat': os.getenv('THROTTLE_CHAT_RATE', '30/minute'),
         'upload': os.getenv('THROTTLE_UPLOAD_RATE', '10/minute'),
@@ -437,6 +440,13 @@ ADMIN_OTP_MAX_ATTEMPTS = int(os.getenv('ADMIN_OTP_MAX_ATTEMPTS', '5'))  # max at
 ADMIN_OTP_MAX_RESENDS_PER_HOUR = int(os.getenv('ADMIN_OTP_MAX_RESENDS_PER_HOUR', '5'))  # rolling hour cap
 ADMIN_OTP_AGGREGATE_MAX_ATTEMPTS = int(os.getenv('ADMIN_OTP_AGGREGATE_MAX_ATTEMPTS', '10'))  # across replacement challenges
 ADMIN_OTP_LOCKOUT_SECONDS = int(os.getenv('ADMIN_OTP_LOCKOUT_SECONDS', '1800'))  # 30-min lockout window
+PASSWORD_RESET_OTP_EXPIRY_SECONDS = int(os.getenv('PASSWORD_RESET_OTP_EXPIRY_SECONDS', '300'))  # 5 minutes
+PASSWORD_RESET_OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv('PASSWORD_RESET_OTP_RESEND_COOLDOWN_SECONDS', '60'))  # 60 seconds
+PASSWORD_RESET_OTP_MAX_ATTEMPTS = int(os.getenv('PASSWORD_RESET_OTP_MAX_ATTEMPTS', '5'))
+PASSWORD_RESET_OTP_AGGREGATE_MAX_ATTEMPTS = int(os.getenv('PASSWORD_RESET_OTP_AGGREGATE_MAX_ATTEMPTS', '10'))
+PASSWORD_RESET_OTP_LOCKOUT_SECONDS = int(os.getenv('PASSWORD_RESET_OTP_LOCKOUT_SECONDS', '1800'))  # 30-min lockout window
+PASSWORD_RESET_OTP_MAX_RESENDS_PER_HOUR = int(os.getenv('PASSWORD_RESET_OTP_MAX_RESENDS_PER_HOUR', '5'))
+PASSWORD_RESET_TOKEN_EXPIRY_SECONDS = int(os.getenv('PASSWORD_RESET_TOKEN_EXPIRY_SECONDS', '600'))  # 10 minutes
 
 # ========================================================
 # Testmail.app Integration Testing Configuration

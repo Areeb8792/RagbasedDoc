@@ -1,4 +1,6 @@
 import logging
+import secrets
+import time
 from django.conf import settings
 from django.db import IntegrityError
 from django.middleware.csrf import get_token
@@ -19,6 +21,8 @@ from .serializers import (
     VerifyEmailSerializer, ResendOtpSerializer, CustomTokenRefreshSerializer,
     AdminVerifyLoginOtpSerializer, AdminResendLoginOtpSerializer,
     ProfileUpdateSerializer, ChangePasswordSerializer,
+    ForgotPasswordRequestSerializer, PasswordResetVerifyOtpSerializer,
+    PasswordResetResendOtpSerializer, PasswordResetConfirmSerializer,
     AdminUserManagementSerializer, issue_session_tokens,
 )
 from .permissions import IsAdminRole
@@ -29,12 +33,21 @@ from .services.otp_service import (
     issue_admin_login_mfa_challenge,
     resend_verification_otp as _resend_otp_base,
     verify_admin_login_mfa_challenge,
+    request_password_reset_otp,
+    resend_password_reset_otp,
+    verify_password_reset_otp,
+    complete_password_reset,
     invalidate_user_challenges,
     mask_email,
     OTPValidationError,
     OTPRateLimitError,
+    PasswordResetValidationError,
 )
-from .services.email_service import send_otp_verification_email, EmailDeliveryError
+from .services.email_service import (
+    send_otp_verification_email,
+    send_password_reset_confirmation_email,
+    EmailDeliveryError,
+)
 from audit.services import log_audit_event
 
 logger = logging.getLogger(__name__)
@@ -846,6 +859,339 @@ class ChangePasswordView(APIView):
         resp = Response({
             'success': True,
             'message': 'Password changed successfully. Please sign in again.',
+            'reauthentication_required': True,
+        }, status=status.HTTP_200_OK)
+        clear_auth_cookies(resp)
+        return resp
+
+
+class ForgotPasswordRequestView(APIView):
+    """
+    Initiates a password reset OTP flow without disclosing account existence,
+    account status, or canonical administrator identity.
+    """
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+    throttle_scope = 'password_reset_request'
+
+    def post(self, request):
+        serializer = ForgotPasswordRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data['email']
+        ip_addr = get_client_ip(request)
+
+        try:
+            user, challenge, raw_otp, reason = request_password_reset_otp(
+                email=email,
+                ip_address=ip_addr,
+            )
+        except OTPRateLimitError as err:
+            resp = Response({
+                'success': False,
+                'error': {
+                    'code': err.code,
+                    'message': str(err),
+                    'details': {'code': err.code, 'cooldown_remaining': err.cooldown_remaining}
+                },
+                'code': err.code,
+                'cooldown_remaining': err.cooldown_remaining,
+            }, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(err.cooldown_remaining)
+            return resp
+
+        if raw_otp is not None and challenge is not None and user is not None:
+            try:
+                send_otp_verification_email(user, raw_otp, challenge)
+            except EmailDeliveryError:
+                challenge.consumed_at = timezone.now()
+                challenge.save(update_fields=['consumed_at'])
+                log_audit_event(
+                    actor=user,
+                    action='password_reset_delivery_failed',
+                    target_type='User',
+                    target_id=str(user.id),
+                    metadata={'challenge_id': str(challenge.id)},
+                    ip_address=ip_addr or None,
+                )
+                return Response({
+                    'success': False,
+                    'error': {
+                        'code': 'delivery_failed',
+                        'message': 'Unable to process verification request right now. Please try again shortly.',
+                        'details': {'code': 'delivery_failed'}
+                    }
+                }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+            log_audit_event(
+                actor=user,
+                action='password_reset_otp_requested',
+                target_type='User',
+                target_id=str(user.id),
+                metadata={'challenge_id': str(challenge.id)},
+                ip_address=ip_addr or None,
+            )
+        elif reason in ('inactive_blocked', 'privileged_blocked', 'unverified_blocked', 'locked_out') and user is not None:
+            log_audit_event(
+                actor=None,
+                action=f'password_reset_{reason}',
+                target_type='User',
+                target_id=str(user.id),
+                metadata={'reason': reason},
+                ip_address=ip_addr or None,
+            )
+
+        cooldown = getattr(settings, 'PASSWORD_RESET_OTP_RESEND_COOLDOWN_SECONDS', 60)
+        expires_in = getattr(settings, 'PASSWORD_RESET_OTP_EXPIRY_SECONDS', 300)
+        # In live network email mode, enforce a small minimum timing floor to reduce branch timing signals
+        if raw_otp is None and getattr(settings, 'EMAIL_PROVIDER', 'smtp').lower() == 'resend':
+            time.sleep(0.18 + (secrets.randbelow(40) / 1000.0))
+        return Response({
+            'success': True,
+            'message': 'If an account exists with this email address, a verification code has been sent.',
+            'resend_cooldown': cooldown,
+            'resend_cooldown_seconds': cooldown,
+            'expires_in': expires_in,
+        }, status=status.HTTP_200_OK)
+
+
+class PasswordResetResendOtpView(APIView):
+    """
+    Resends a password-reset OTP while enforcing symmetric 60s cooldowns and
+    rolling hourly rate limits for both registered and unregistered emails.
+    """
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+    throttle_scope = 'password_reset_request'
+
+    def post(self, request):
+        serializer = PasswordResetResendOtpSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data['email']
+        ip_addr = get_client_ip(request)
+
+        try:
+            user, new_challenge, raw_otp, reason = resend_password_reset_otp(
+                email=email,
+                ip_address=ip_addr,
+            )
+        except OTPRateLimitError as err:
+            err_code = err.code if err.code in ('cooldown_active', 'mfa_locked', 'rate_limited') else 'rate_limited'
+            resp = Response({
+                'success': False,
+                'error': {
+                    'code': err_code,
+                    'message': str(err),
+                    'details': {'code': err_code, 'cooldown_remaining': err.cooldown_remaining, 'retry_after': err.cooldown_remaining}
+                },
+                'code': err_code,
+                'cooldown_remaining': err.cooldown_remaining,
+            }, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(err.cooldown_remaining)
+            return resp
+        except OTPValidationError as err:
+            return Response({
+                'success': False,
+                'error': {
+                    'code': err.code,
+                    'message': str(err),
+                    'details': {'code': err.code}
+                },
+                'code': err.code,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        if raw_otp is not None and new_challenge is not None and user is not None:
+            try:
+                send_otp_verification_email(user, raw_otp, new_challenge)
+            except EmailDeliveryError:
+                new_challenge.consumed_at = timezone.now()
+                new_challenge.save(update_fields=['consumed_at'])
+                return Response({
+                    'success': False,
+                    'error': {
+                        'code': 'delivery_failed',
+                        'message': 'Failed to deliver verification code right now. Please try again shortly.',
+                        'details': {'code': 'delivery_failed'}
+                    }
+                }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+            log_audit_event(
+                actor=user,
+                action='password_reset_otp_resent',
+                target_type='User',
+                target_id=str(user.id),
+                metadata={'challenge_id': str(new_challenge.id)},
+                ip_address=ip_addr or None,
+            )
+        elif reason in ('inactive_blocked', 'privileged_blocked', 'unverified_blocked') and user is not None:
+            log_audit_event(
+                actor=None,
+                action=f'password_reset_resend_{reason}',
+                target_type='User',
+                target_id=str(user.id),
+                metadata={'reason': reason},
+                ip_address=ip_addr or None,
+            )
+
+        cooldown = getattr(settings, 'PASSWORD_RESET_OTP_RESEND_COOLDOWN_SECONDS', 60)
+        expires_in = getattr(settings, 'PASSWORD_RESET_OTP_EXPIRY_SECONDS', 300)
+        return Response({
+            'success': True,
+            'message': 'If an account exists with this email address, a new verification code has been sent.',
+            'resend_cooldown': cooldown,
+            'resend_cooldown_seconds': cooldown,
+            'expires_in': expires_in,
+        }, status=status.HTTP_200_OK)
+
+
+class PasswordResetVerifyOtpView(APIView):
+    """
+    Verifies a password-reset 6-digit OTP and issues a short-lived single-use
+    reset authorization credential without disclosing account existence or issuing JWTs.
+    """
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+    throttle_scope = 'password_reset_verify'
+
+    def post(self, request):
+        serializer = PasswordResetVerifyOtpSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data['email']
+        otp = serializer.validated_data['otp']
+        ip_addr = get_client_ip(request)
+
+        try:
+            user, challenge, reset_token, token_ttl = verify_password_reset_otp(
+                email=email,
+                otp=otp,
+                ip_address=ip_addr,
+            )
+        except OTPRateLimitError as err:
+            resp = Response({
+                'success': False,
+                'error': {
+                    'code': err.code,
+                    'message': str(err),
+                    'details': {'code': err.code, 'cooldown_remaining': err.cooldown_remaining}
+                },
+                'code': err.code,
+                'cooldown_remaining': err.cooldown_remaining,
+            }, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(err.cooldown_remaining)
+            return resp
+        except OTPValidationError as err:
+            log_audit_event(
+                actor=None,
+                action='password_reset_otp_failed',
+                target_type='EmailVerificationChallenge',
+                target_id=str(challenge_ref := getattr(err, 'code', 'invalid')),
+                metadata={'code': challenge_ref},
+                ip_address=ip_addr or None,
+            )
+            return Response({
+                'success': False,
+                'error': {
+                    'code': err.code,
+                    'message': str(err),
+                    'details': {'code': err.code}
+                },
+                'code': err.code,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        log_audit_event(
+            actor=user,
+            action='password_reset_otp_verified',
+            target_type='User',
+            target_id=str(user.id),
+            metadata={'challenge_id': str(challenge.id)},
+            ip_address=ip_addr or None,
+        )
+
+        return Response({
+            'success': True,
+            'message': 'Verification code confirmed. You may now set a new password.',
+            'reset_token': reset_token,
+            'expires_in': token_ttl,
+        }, status=status.HTTP_200_OK)
+
+
+class PasswordResetConfirmView(APIView):
+    """
+    Completes password reset using a verified single-use PasswordResetToken,
+    revokes all prior JWT/AuthSessions, and sends a confirmation email.
+    Does not auto-authenticate the user.
+    """
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+    throttle_scope = 'password_reset_confirm'
+
+    def post(self, request):
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        ip_addr = get_client_ip(request)
+
+        try:
+            user, token_obj = complete_password_reset(
+                reset_token=data['reset_token'],
+                new_password=data['new_password'],
+                new_password_confirm=data['new_password_confirm'],
+                email=data.get('email') or None,
+                ip_address=ip_addr,
+            )
+        except PasswordResetValidationError as err:
+            return Response({
+                'success': False,
+                'error': {
+                    'code': err.code,
+                    'message': str(err),
+                    'details': {'new_password': err.messages, 'code': err.code}
+                },
+                'code': err.code,
+            }, status=status.HTTP_400_BAD_REQUEST)
+        except OTPValidationError as err:
+            log_audit_event(
+                actor=None,
+                action='password_reset_token_rejected',
+                target_type='PasswordResetToken',
+                target_id=err.code,
+                metadata={'code': err.code},
+                ip_address=ip_addr or None,
+            )
+            return Response({
+                'success': False,
+                'error': {
+                    'code': err.code,
+                    'message': str(err),
+                    'details': {'code': err.code}
+                },
+                'code': err.code,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        changed_at_display = timezone.now().strftime('%Y-%m-%d %H:%M UTC')
+        confirmation_sent = False
+        try:
+            confirmation_sent = send_password_reset_confirmation_email(user, changed_at_display)
+        except EmailDeliveryError as err:
+            logger.warning(f"[PASSWORD-RESET] Confirmation email failed for user_id={user.id}: {err}")
+        except Exception as err:
+            logger.warning(f"[PASSWORD-RESET] Unexpected error sending confirmation email for user_id={user.id}: {err}")
+
+        log_audit_event(
+            actor=user,
+            action='password_reset_completed',
+            target_type='User',
+            target_id=str(user.id),
+            metadata={
+                'token_id': str(token_obj.id),
+                'challenge_id': str(token_obj.challenge_id),
+                'confirmation_email_sent': confirmation_sent,
+            },
+            ip_address=ip_addr or None,
+        )
+
+        resp = Response({
+            'success': True,
+            'message': 'Your password has been reset successfully. Please sign in with your new password.',
             'reauthentication_required': True,
         }, status=status.HTTP_200_OK)
         clear_auth_cookies(resp)

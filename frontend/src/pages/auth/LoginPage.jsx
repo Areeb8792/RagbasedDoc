@@ -131,9 +131,17 @@ export const LoginPage = () => {
             </div>
 
             <div>
-              <label className="text-[11px] font-mono text-[#DCCAC0] block mb-1.5 font-medium uppercase tracking-wider">
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-[11px] font-mono text-[#DCCAC0] font-medium uppercase tracking-wider">
+                  Password
+                </label>
+                <Link
+                  to="/forgot-password"
+                  className="text-[11px] font-mono font-semibold text-[#EA7957] hover:underline focus:outline-none focus:underline"
+                >
+                  Forgot Password?
+                </Link>
+              </div>
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}

@@ -91,4 +91,41 @@ export const authService = {
     localStorage.removeItem('user');
     return response.data;
   },
+
+  async requestPasswordReset(email) {
+    await this.ensureCsrf();
+    const response = await api.post('/auth/forgot-password/', {
+      email: (email || '').trim().toLowerCase(),
+    });
+    return response.data;
+  },
+
+  async verifyPasswordResetOtp({ email, otp }) {
+    await this.ensureCsrf();
+    const response = await api.post('/auth/reset-password/verify-otp/', {
+      email: (email || '').trim().toLowerCase(),
+      otp: (otp || '').trim(),
+    });
+    return response.data;
+  },
+
+  async resendPasswordResetOtp({ email }) {
+    await this.ensureCsrf();
+    const response = await api.post('/auth/reset-password/resend-otp/', {
+      email: (email || '').trim().toLowerCase(),
+    });
+    return response.data;
+  },
+
+  async resetPassword({ reset_token, email, new_password, new_password_confirm }) {
+    await this.ensureCsrf();
+    const response = await api.post('/auth/reset-password/', {
+      reset_token,
+      email: (email || '').trim().toLowerCase(),
+      new_password,
+      new_password_confirm,
+    });
+    localStorage.removeItem('user');
+    return response.data;
+  },
 };

@@ -217,6 +217,9 @@ class User(AbstractUser):
             EmailVerificationChallenge.objects.filter(user=self, consumed_at__isnull=True).update(
                 consumed_at=now
             )
+            PasswordResetToken.objects.filter(user=self, consumed_at__isnull=True).update(
+                consumed_at=now
+            )
 
     def __str__(self):
         return f"{self.username} ({self.get_role_display()})"
@@ -331,3 +334,47 @@ class EmailVerificationChallenge(models.Model):
     def __str__(self):
         status_str = "consumed" if self.is_consumed() else ("expired" if self.is_expired() else "active")
         return f"Challenge {self.id} for {self.email} [{self.purpose}] ({status_str})"
+
+
+class PasswordResetToken(models.Model):
+    """
+    Short-lived, single-use authorization credential issued only after atomic
+    verification of a 'password_reset' EmailVerificationChallenge.
+    Stores a keyed HMAC-SHA256 digest; plaintext secrets are never persisted.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='password_reset_tokens',
+    )
+    challenge = models.ForeignKey(
+        EmailVerificationChallenge,
+        on_delete=models.CASCADE,
+        related_name='reset_tokens',
+    )
+    token_digest = models.CharField(max_length=128, unique=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    expires_at = models.DateTimeField(db_index=True)
+    consumed_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['user', 'consumed_at']),
+            models.Index(fields=['expires_at', 'consumed_at']),
+        ]
+
+    def is_expired(self) -> bool:
+        return timezone.now() >= self.expires_at
+
+    def is_consumed(self) -> bool:
+        return self.consumed_at is not None
+
+    def is_valid(self) -> bool:
+        return not self.is_expired() and not self.is_consumed()
+
+    def __str__(self):
+        state = "consumed" if self.is_consumed() else ("expired" if self.is_expired() else "active")
+        return f"PasswordResetToken {self.id} for {self.user.username} ({state})"

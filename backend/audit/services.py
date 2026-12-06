@@ -5,7 +5,8 @@ logger = logging.getLogger(__name__)
 
 SENSITIVE_KEYS = {
     'password', 'old_password', 'new_password', 'password_confirm',
-    'otp', 'raw_otp', 'otp_digest', 'token', 'access', 'refresh',
+    'new_password_confirm', 'otp', 'raw_otp', 'otp_digest',
+    'token', 'reset_token', 'token_digest', 'access', 'refresh',
     'secret', 'secret_key', 'api_key', 'authorization',
 }
 

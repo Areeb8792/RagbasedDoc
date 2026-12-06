@@ -278,8 +278,14 @@ docker compose up -d --build
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `POST` | `/api/v1/auth/register/` | Register new student account |
-| `POST` | `/api/v1/auth/login/` | Authenticate and obtain JWT access/refresh tokens |
+| `POST` | `/api/v1/auth/register/` | Register new student account and send registration OTP |
+| `POST` | `/api/v1/auth/verify-email/` | Verify registration OTP and activate account |
+| `POST` | `/api/v1/auth/resend-otp/` | Resend registration OTP (60s cooldown) |
+| `POST` | `/api/v1/auth/login/` | Authenticate and obtain JWT access/refresh tokens (triggers Admin MFA for `admin`) |
+| `POST` | `/api/v1/auth/forgot-password/` | Anti-enumeration password reset OTP request |
+| `POST` | `/api/v1/auth/reset-password/verify-otp/` | Verify password reset OTP and issue single-use `PasswordResetToken` |
+| `POST` | `/api/v1/auth/reset-password/resend-otp/` | Resend password reset OTP with symmetric cooldown/hourly limits |
+| `POST` | `/api/v1/auth/reset-password/` | Atomically consume reset token, update password, revoke all sessions/JWTs |
 | `POST` | `/api/v1/auth/refresh/` | Refresh JWT access token |
 | `GET` | `/api/v1/auth/me/` | Retrieve authenticated user profile |
 | `POST` | `/api/v1/chat/ask/` | Submit question with folder/file scope; returns grounded answer & citations |
@@ -304,13 +310,16 @@ Interactive OpenAPI documentation is available at `/api/docs/swagger/` and `/api
 ```bash
 cd backend
 
-# 1. Run all unit and regression tests
-python manage.py test tests.test_auth tests.test_documents tests.test_security
+# 1. Run all backend regression & security suites (SQLite isolated)
+cd backend && DATABASE_URL="" ../.venv/bin/python manage.py test tests --verbosity=1
 
-# 2. Run Testmail offline integration tests (fast, no external requests)
-python manage.py test tests.test_email_integration
+# 2. Run Password Reset security & concurrency suite
+cd backend && DATABASE_URL="" ../.venv/bin/python manage.py test tests.test_forgot_password
 
-# 3. Run Testmail live network tests (requires TESTMAIL_API_KEY and RUN_TESTMAIL_INTEGRATION=1)
+# 3. Run Frontend lint, password validation / SSR suite & production build
+cd frontend && npm run lint && node --test tests/forgotPassword.test.mjs && npm run build
+
+# 4. Run Testmail live network tests (requires TESTMAIL_API_KEY and RUN_TESTMAIL_INTEGRATION=1)
 RUN_TESTMAIL_INTEGRATION=1 python manage.py test tests.test_email_integration.TestmailLiveApiTests
 ```
 
@@ -324,6 +333,18 @@ RUN_TESTMAIL_INTEGRATION=1 python manage.py test tests.test_email_integration.Te
 - **Role-Based Access Control (RBAC):** Admin endpoints (`/api/v1/admin/*`, document uploads, folder creation) require admin permissions; student access is strictly scoped.
 - **Document Isolation & Privacy:** Chat transcripts, saved answers, and user profiles are isolated per user.
 - **Sanitized Embeddings & Logging:** Sensitive credentials and keys are masked in application logs and test fixtures.
+
+### Forgot Password & Email OTP Password Reset Architecture
+
+- **Frontend Flow (`/forgot-password`)**: Linked from `/login` via **Forgot Password?**, implemented in [ForgotPasswordPage.jsx](frontend/src/pages/auth/ForgotPasswordPage.jsx) across 4 steps (Email Entry → 6-Digit OTP Verification with auto-focus, keyboard arrows/Backspace, clipboard paste, expiry & resend countdowns → New Password & Confirm with show/hide toggles, strength meter, Django-aligned checklist & mismatch feedback → Confirmation with Return to Sign In and zero auto-login). Secrets (`otp`, `reset_token`, passwords) stay strictly in React memory (`useState`) and never touch `localStorage`, `sessionStorage`, or URL parameters.
+- **Database Schema (`accounts/0005_password_reset_token`)**: Reuses `EmailVerificationChallenge` (`purpose='password_reset'`) and introduces `PasswordResetToken` storing only a keyed HMAC-SHA256 digest bound to `(token_id, user_id, challenge_id)`, 10-minute expiry (`PASSWORD_RESET_TOKEN_EXPIRY_SECONDS=600`), and `consumed_at` for single-use atomic enforcement.
+- **OTP & Reset Token Lifecycle**:
+  1. `POST /api/v1/auth/forgot-password/`: Generates a CSPRNG 6-digit OTP (`secrets.randbelow`), stores keyed HMAC-SHA256 digest, invalidates prior unconsumed `password_reset` challenges, carries forward failed attempts inside the 30-minute lockout window, dispatches via Resend (`mail.morpheus.weareeb.tech`), and returns an identical `200 OK` generic message for registered, unregistered, inactive, unverified, and privileged accounts.
+  2. `POST /api/v1/auth/reset-password/resend-otp/`: Enforces symmetric 60-second cooldown and 5-per-hour rolling limits across registered and unregistered emails via HMAC-keyed cache/emergency state.
+  3. `POST /api/v1/auth/reset-password/verify-otp/`: Uses row-level `select_for_update()` locking and `hmac.compare_digest` to verify purpose-isolated `password_reset` OTPs (5-attempt lockout, 10 cumulative max attempts), consumes the OTP, and issues a short-lived single-use `reset_token` without setting JWT cookies.
+  4. `POST /api/v1/auth/reset-password/`: Atomically consumes `PasswordResetToken`, enforces Django `AUTH_PASSWORD_VALIDATORS`, updates password hash + `last_password_change_at`, increments `User.token_version` and revokes all active `AuthSession` records (`revoked_reason='password_reset'`), invalidates all prior access/refresh tokens, clears cookies, records redacted `AuditLog` events, and emails a password-change confirmation without exposing secrets.
+- **Administrator & Account Protection**: Inactive (`is_active=False`) and unverified (`is_email_verified=False`) accounts cannot reset passwords or alter verification/active flags. Canonical `admin` self-service email reset is blocked silently (preserving host-level `morpheus-manage recover_admin_access` and dual-factor login MFA isolation).
+- **Email Configuration**: Uses `RESEND_API_KEY` (`EMAIL_PROVIDER=resend`) and `DEFAULT_FROM_EMAIL` (`Morpheus <noreply@mail.morpheus.weareeb.tech>`) configured outside Git in `/etc/morpheus/application.env`.
 
 ---
 

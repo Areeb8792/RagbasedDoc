@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.core.exceptions import ValidationError
-from .models import User, AuthSession, EmailVerificationChallenge
+from .models import User, AuthSession, EmailVerificationChallenge, PasswordResetToken
 
 
 @admin.register(User)
@@ -40,3 +40,9 @@ class AuthSessionAdmin(admin.ModelAdmin):
 class EmailVerificationChallengeAdmin(admin.ModelAdmin):
     list_display = ('id', 'user', 'purpose', 'created_at', 'expires_at', 'consumed_at', 'failed_attempts')
     readonly_fields = [f.name for f in EmailVerificationChallenge._meta.fields]
+
+
+@admin.register(PasswordResetToken)
+class PasswordResetTokenAdmin(admin.ModelAdmin):
+    list_display = ('id', 'user', 'challenge', 'created_at', 'expires_at', 'consumed_at')
+    readonly_fields = [f.name for f in PasswordResetToken._meta.fields]
