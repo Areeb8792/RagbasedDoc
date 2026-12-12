@@ -24,13 +24,10 @@ def react_spa_view(request, *args, **kwargs):
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def health_check(request):
-    """System health check endpoint"""
+    """System health check endpoint (redacted internal metadata)."""
     return Response({
         'status': 'healthy',
-        'service': 'G38 AI College Assistant',
-        'version': '1.0.0',
-        'ai_model': settings.GEMINI_MODEL,
-        'embedding_model': settings.EMBEDDING_MODEL_NAME,
+        'service': 'Morpheus',
     })
 
 urlpatterns = [

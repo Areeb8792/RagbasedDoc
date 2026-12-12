@@ -1,0 +1,20 @@
+[Unit]
+Description=Morpheus daily token blacklist, session, and unverified account cleanup
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=morpheus
+Group=morpheus
+WorkingDirectory=/opt/morpheus/current/backend
+EnvironmentFile=/etc/morpheus/runtime.env
+ExecStart=/opt/morpheus/current/venv/bin/python /opt/morpheus/current/backend/manage.py flushexpiredtokens
+ExecStart=/opt/morpheus/current/venv/bin/python /opt/morpheus/current/backend/manage.py cleanup_auth_state
+UMask=0027
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/morpheus
+NoNewPrivileges=true
+StandardOutput=journal
+StandardError=journal

@@ -3,7 +3,8 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Dict, List
+import uuid
+from typing import Any, Dict, List, Optional
 
 from django.conf import settings
 from django.core.cache import cache
@@ -23,6 +24,21 @@ ALLOWED_SIMPLIFY_STYLES = frozenset({'simple', 'detailed', 'steps', 'bullets', '
 
 class AIQuotaExceededError(Exception):
     """Raised when per-user or global daily AI usage budgets are exceeded."""
+
+    def __init__(self, message: str, retry_after: int = 3600):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class AIConcurrentStreamLimitError(Exception):
+    """Raised when a user exceeds maximum concurrent SSE streams."""
+
+    def __init__(self, message: str, retry_after: int = 10):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+_QUOTA_LOCK = threading.Lock()
 
 
 def _sanitize_xml_boundary(text: str, tag: str) -> str:
@@ -80,24 +96,118 @@ class GeminiService:
         return self._client
 
     @staticmethod
+    def _seconds_until_utc_reset() -> int:
+        now = timezone.now()
+        tomorrow = (now + timezone.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return max(60, int((tomorrow - now).total_seconds()))
+
+    @staticmethod
+    def _atomic_incr_with_limit(key: str, limit: int, ttl_seconds: int = 86400) -> bool:
+        """
+        Atomically increments a distributed cache counter (Redis INCR) while
+        preventing TOCTOU quota bypass under concurrent requests.
+        """
+        try:
+            cache.add(key, 0, timeout=ttl_seconds)
+            new_val = int(cache.incr(key))
+            if new_val > limit:
+                try:
+                    cache.decr(key)
+                except Exception:
+                    pass
+                return False
+            return True
+        except Exception:
+            with _QUOTA_LOCK:
+                cur = int(cache.get(key, 0) or 0)
+                if cur >= limit:
+                    return False
+                cache.set(key, cur + 1, timeout=ttl_seconds)
+                return True
+
+    @staticmethod
+    def check_user_quota_available(user=None) -> None:
+        today_key = timezone.now().strftime('%Y%m%d')
+        user_limit = int(getattr(settings, 'AI_USER_DAILY_REQUEST_LIMIT', 100))
+        global_limit = int(getattr(settings, 'AI_GLOBAL_DAILY_REQUEST_LIMIT', 3000))
+        retry_after = GeminiService._seconds_until_utc_reset()
+
+        global_count = int(cache.get(f"morpheus:ai_quota:global:{today_key}", 0) or 0)
+        if global_count >= global_limit:
+            raise AIQuotaExceededError(
+                'Daily platform AI usage budget reached. Please try again tomorrow.',
+                retry_after=retry_after,
+            )
+        if user and getattr(user, 'is_authenticated', False):
+            user_count = int(cache.get(f"morpheus:ai_quota:user:{user.id}:{today_key}", 0) or 0)
+            if user_count >= user_limit:
+                raise AIQuotaExceededError(
+                    'Daily personal AI query limit reached. Please retry after reset.',
+                    retry_after=retry_after,
+                )
+
+    @staticmethod
+    def acquire_stream_slot(user) -> Optional[str]:
+        """Reserves an atomic per-user concurrent SSE stream slot (default max 2)."""
+        if not user or not getattr(user, 'is_authenticated', False):
+            return None
+        max_streams = int(getattr(settings, 'AI_MAX_CONCURRENT_STREAMS_PER_USER', 2))
+        stream_key = f"morpheus:ai_streams:user:{user.id}"
+        token = f"{time.time():.6f}:{uuid.uuid4().hex[:8]}"
+        now = time.time()
+        with _QUOTA_LOCK:
+            active = list(cache.get(stream_key) or [])
+            # Drop expired stale stream tokens (>180s) in case of hard worker crash
+            active = [t for t in active if (now - float(t.split(':', 1)[0])) < 180]
+            if len(active) >= max_streams:
+                cache.set(stream_key, active, timeout=200)
+                raise AIConcurrentStreamLimitError(
+                    f'Too many concurrent response streams active ({len(active)}/{max_streams}). Wait for an active response to complete.',
+                    retry_after=5,
+                )
+            active.append(token)
+            cache.set(stream_key, active, timeout=200)
+        return token
+
+    @staticmethod
+    def release_stream_slot(user, token: Optional[str]) -> None:
+        if not token or not user or not getattr(user, 'is_authenticated', False):
+            return
+        stream_key = f"morpheus:ai_streams:user:{user.id}"
+        with _QUOTA_LOCK:
+            active = list(cache.get(stream_key) or [])
+            updated = [t for t in active if t != token]
+            if updated:
+                cache.set(stream_key, updated, timeout=200)
+            else:
+                cache.delete(stream_key)
+
+    @staticmethod
     def _enforce_and_record_quota(user=None, estimated_input_chars: int = 0) -> None:
         today_key = timezone.now().strftime('%Y%m%d')
-        user_limit = int(getattr(settings, 'AI_USER_DAILY_REQUEST_LIMIT', 150))
+        user_limit = int(getattr(settings, 'AI_USER_DAILY_REQUEST_LIMIT', 100))
         global_limit = int(getattr(settings, 'AI_GLOBAL_DAILY_REQUEST_LIMIT', 3000))
+        retry_after = GeminiService._seconds_until_utc_reset()
 
         global_key = f"morpheus:ai_quota:global:{today_key}"
-        global_count = cache.get(global_key, 0)
-        if global_count >= global_limit:
-            raise AIQuotaExceededError('Daily platform AI usage budget reached. Please try again tomorrow.')
+        if not GeminiService._atomic_incr_with_limit(global_key, global_limit, ttl_seconds=86400):
+            raise AIQuotaExceededError(
+                'Daily platform AI usage budget reached. Please try again tomorrow.',
+                retry_after=retry_after,
+            )
 
         if user and getattr(user, 'is_authenticated', False):
             user_key = f"morpheus:ai_quota:user:{user.id}:{today_key}"
-            user_count = cache.get(user_key, 0)
-            if user_count >= user_limit:
-                raise AIQuotaExceededError('Daily personal AI query limit reached. Please retry after reset.')
-            cache.set(user_key, user_count + 1, timeout=86400)
+            if not GeminiService._atomic_incr_with_limit(user_key, user_limit, ttl_seconds=86400):
+                try:
+                    cache.decr(global_key)
+                except Exception:
+                    pass
+                raise AIQuotaExceededError(
+                    'Daily personal AI query limit reached. Please retry after reset.',
+                    retry_after=retry_after,
+                )
 
-        cache.set(global_key, global_count + 1, timeout=86400)
         GeminiService.record_ai_telemetry(
             requests_delta=1,
             input_tokens_delta=max(1, estimated_input_chars // 4),
@@ -295,14 +405,8 @@ class GeminiService:
                 validated = self._validate_rag_payload(self._safe_parse_json(raw_text), valid_source_ids)
                 if validated:
                     return validated
-            except AIQuotaExceededError as qe:
-                return {
-                    'answer': str(qe),
-                    'insufficient_evidence': True,
-                    'evidence_status': 'not_found',
-                    'cited_sources': [],
-                    'follow_up_questions': [],
-                }
+            except AIQuotaExceededError:
+                raise
             except Exception as e:
                 logger.error(f"Gemini API grounded generation failed: {type(e).__name__}", exc_info=True)
 
@@ -515,7 +619,7 @@ class GeminiService:
                     parsed['title'] = parsed.get('title') or doc_title
                     return parsed
             except AIQuotaExceededError:
-                pass
+                raise
             except Exception as e:
                 logger.error(f"Gemini summarization error: {type(e).__name__}")
 
@@ -587,7 +691,7 @@ class GeminiService:
                     parsed['title'] = parsed.get('title') or doc_title
                     return parsed
             except AIQuotaExceededError:
-                pass
+                raise
             except Exception as e:
                 logger.error(f"Gemini study materials generation error: {type(e).__name__}")
 

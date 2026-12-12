@@ -14,8 +14,9 @@ from django.utils.text import get_valid_filename
 
 
 ALLOWED_EXTENSIONS = ('.pdf', '.docx', '.pptx', '.txt', '.md')
-MAX_ARCHIVE_ENTRIES = 2000
-MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MB
+DEFAULT_MAX_ARCHIVE_ENTRIES = 5000
+DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 150 * 1024 * 1024  # 150 MB
+DEFAULT_MAX_PLAIN_TEXT_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_ZIP_BOMB_RATIO = 100
 MAX_XML_SCAN_BYTES = 512 * 1024
 logger = logging.getLogger(__name__)
@@ -145,10 +146,12 @@ def _validate_ooxml_archive(uploaded_file, ext: str) -> None:
     uploaded_file.seek(0)
 
     try:
+        max_entries = int(getattr(settings, 'MAX_ARCHIVE_ENTRIES', DEFAULT_MAX_ARCHIVE_ENTRIES))
+        max_uncompressed = int(getattr(settings, 'MAX_ARCHIVE_UNCOMPRESSED_BYTES', DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES))
         with zipfile.ZipFile(io.BytesIO(raw), 'r') as zf:
             infos = zf.infolist()
-            if len(infos) > MAX_ARCHIVE_ENTRIES:
-                raise ValidationError(f'Archive exceeds maximum allowed entry count ({MAX_ARCHIVE_ENTRIES}).')
+            if len(infos) > max_entries:
+                raise ValidationError(f'Archive exceeds maximum allowed entry count ({max_entries}).')
 
             total_uncompressed = 0
             total_compressed = 0
@@ -160,8 +163,10 @@ def _validate_ooxml_archive(uploaded_file, ext: str) -> None:
                 names.add(name)
                 total_uncompressed += max(0, info.file_size)
                 total_compressed += max(0, info.compress_size)
-                if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-                    raise ValidationError('Document archive exceeds safe decompressed size limit (100MB).')
+                if total_uncompressed > max_uncompressed:
+                    raise ValidationError(
+                        f'Document archive exceeds safe decompressed size limit ({max_uncompressed // (1024 * 1024)}MB).'
+                    )
 
             if total_uncompressed > 5 * 1024 * 1024 and total_compressed > 0:
                 if (total_uncompressed / total_compressed) > MAX_ZIP_BOMB_RATIO:
@@ -196,9 +201,18 @@ def _validate_ooxml_archive(uploaded_file, ext: str) -> None:
 
 
 def _validate_plain_text(uploaded_file) -> None:
+    max_txt_bytes = int(getattr(settings, 'MAX_PLAIN_TEXT_UPLOAD_BYTES', DEFAULT_MAX_PLAIN_TEXT_BYTES))
+    if getattr(uploaded_file, 'size', 0) > max_txt_bytes:
+        raise ValidationError(
+            f'Plain-text and Markdown uploads cannot exceed {max_txt_bytes // (1024 * 1024)}MB.'
+        )
     uploaded_file.seek(0)
-    raw = uploaded_file.read()
+    raw = uploaded_file.read(max_txt_bytes + 1)
     uploaded_file.seek(0)
+    if len(raw) > max_txt_bytes:
+        raise ValidationError(
+            f'Plain-text and Markdown uploads cannot exceed {max_txt_bytes // (1024 * 1024)}MB.'
+        )
 
     if b'\x00' in raw:
         raise ValidationError('Binary NUL bytes are not permitted in text or Markdown documents.')

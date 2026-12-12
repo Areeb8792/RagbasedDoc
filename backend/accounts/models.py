@@ -220,6 +220,13 @@ class User(AbstractUser):
             PasswordResetToken.objects.filter(user=self, consumed_at__isnull=True).update(
                 consumed_at=now
             )
+            try:
+                from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+
+                for out_tok in OutstandingToken.objects.filter(user=self):
+                    BlacklistedToken.objects.get_or_create(token=out_tok)
+            except Exception:
+                pass
 
     def __str__(self):
         return f"{self.username} ({self.get_role_display()})"

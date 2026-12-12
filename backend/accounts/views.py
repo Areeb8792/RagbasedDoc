@@ -49,6 +49,11 @@ from .services.email_service import (
     EmailDeliveryError,
 )
 from audit.services import log_audit_event
+from .throttles import (
+    is_identity_login_limited,
+    record_identity_login_failure,
+    clear_identity_login_failures,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -451,15 +456,39 @@ class LoginView(APIView):
 
     def post(self, request):
         ip_addr = get_client_ip(request)
+        raw_identifier = str(request.data.get('username', '') or '').strip()
+
+        limited, retry_after = is_identity_login_limited(raw_identifier)
+        if limited:
+            log_audit_event(
+                actor=None,
+                action='rate_limit_exceeded',
+                target_type='User',
+                target_id=raw_identifier[:64] or 'anonymous',
+                metadata={'scope': 'login_identity', 'retry_after': retry_after},
+                ip_address=ip_addr or None,
+            )
+            resp = Response({
+                'success': False,
+                'error': {
+                    'code': 'rate_limit_exceeded',
+                    'message': 'Too many authentication attempts for this account. Please wait before trying again.',
+                    'details': {'code': 'rate_limit_exceeded', 'retry_after': retry_after},
+                },
+            }, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(retry_after)
+            return resp
+
         serializer = LoginSerializer(data=request.data)
         try:
             serializer.is_valid(raise_exception=True)
         except Exception:
+            record_identity_login_failure(raw_identifier)
             log_audit_event(
                 actor=None,
                 action='login_failed',
                 target_type='User',
-                target_id=str(request.data.get('username', ''))[:64],
+                target_id=raw_identifier[:64],
                 metadata={'reason': 'invalid_credentials_or_unverified'},
                 ip_address=ip_addr or None,
             )
@@ -467,6 +496,9 @@ class LoginView(APIView):
 
         data = serializer.validated_data
         user = data['user']
+        clear_identity_login_failures(raw_identifier)
+        clear_identity_login_failures(user.username)
+        clear_identity_login_failures(user.email)
 
         if data.get('mfa_required'):
             try:
@@ -751,6 +783,7 @@ class CustomTokenRefreshView(TokenRefreshView):
     """
     serializer_class = CustomTokenRefreshSerializer
     authentication_classes = []
+    throttle_scope = 'token_refresh'
 
     def post(self, request, *args, **kwargs):
         refresh_cookie = request.COOKIES.get(getattr(settings, 'AUTH_REFRESH_COOKIE_NAME', 'morpheus_refresh'))
@@ -786,12 +819,14 @@ class LogoutView(APIView):
             sid = request.auth.get('sid')
 
         raw_refresh = request.data.get('refresh') or request.COOKIES.get(getattr(settings, 'AUTH_REFRESH_COOKIE_NAME', 'morpheus_refresh'))
-        if not sid and raw_refresh:
+        if raw_refresh:
             try:
                 tok = RefreshToken(raw_refresh)
-                sid = tok.get('sid')
+                if not sid:
+                    sid = tok.get('sid')
+                tok.blacklist()
             except Exception:
-                sid = None
+                pass
 
         revoked_user = request.user if getattr(request.user, 'is_authenticated', False) else None
         if sid:

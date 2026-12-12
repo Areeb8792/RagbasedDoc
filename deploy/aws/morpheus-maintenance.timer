@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Morpheus auth and token maintenance daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

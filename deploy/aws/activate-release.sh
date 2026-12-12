@@ -45,6 +45,10 @@ activate_files() {
     if [[ -f "$rel/morpheus-celery.service" ]]; then
         install -m 0644 "$rel/morpheus-celery.service" /etc/systemd/system/morpheus-celery.service
     fi
+    if [[ -f "$rel/morpheus-maintenance.service" && -f "$rel/morpheus-maintenance.timer" ]]; then
+        install -m 0644 "$rel/morpheus-maintenance.service" /etc/systemd/system/morpheus-maintenance.service
+        install -m 0644 "$rel/morpheus-maintenance.timer" /etc/systemd/system/morpheus-maintenance.timer
+    fi
     if [[ -f "$rel/nginx-ratelimit.conf" ]]; then
         install -m 0644 "$rel/nginx-ratelimit.conf" /etc/nginx/conf.d/morpheus_ratelimit.conf
     fi
@@ -58,6 +62,9 @@ activate_files() {
     if [[ -f /etc/systemd/system/morpheus-celery.service ]] && grep -q '^CELERY_BROKER_URL=' /etc/morpheus/application.env 2>/dev/null; then
         systemctl enable morpheus-celery >/dev/null 2>&1 || true
         systemctl restart morpheus-celery
+    fi
+    if [[ -f /etc/systemd/system/morpheus-maintenance.timer ]]; then
+        systemctl enable --now morpheus-maintenance.timer >/dev/null 2>&1 || true
     fi
 }
 ready() {

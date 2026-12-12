@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation, useSearchParams, useNavigate } from 'react-router-dom';
-import ReactMarkdown from 'react-markdown';
+import SafeMarkdown from '../../components/common/SafeMarkdown';
 import { chatService } from '../../services/chatService';
 import { documentIntelligenceService } from '../../services/documentIntelligenceService';
 import { SourceExplorerModal } from '../../components/chat/SourceExplorerModal';
@@ -766,7 +766,7 @@ export const ChatPage = () => {
                               </div>
                             ) : (
                               <div className="prose prose-sm prose-invert max-w-none text-xs sm:text-sm text-[#FBF8F5] leading-relaxed relative">
-                                <ReactMarkdown>{msg.content}</ReactMarkdown>
+                                <SafeMarkdown>{msg.content}</SafeMarkdown>
                                 {msg.is_streaming && (
                                   <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#EA7957] animate-pulse rounded-xs align-middle" />
                                 )}

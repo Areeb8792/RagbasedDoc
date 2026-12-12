@@ -93,6 +93,38 @@ class UserSerializer(serializers.ModelSerializer):
         )
 
 
+def _reclaim_abandoned_unverified_account(*, email: str = None, username: str = None) -> None:
+    """
+    Releases stale unverified student accounts older than UNVERIFIED_ACCOUNT_TTL_HOURS
+    that have never logged in and hold zero documents/conversations so abandoned
+    registrations cannot permanently squat another user's email address.
+    """
+    ttl_hours = int(getattr(settings, 'UNVERIFIED_ACCOUNT_TTL_HOURS', 24))
+    if ttl_hours <= 0:
+        return
+    cutoff = timezone.now() - timedelta(hours=ttl_hours)
+    qs = User.objects.filter(
+        is_email_verified=False,
+        role='student',
+        is_staff=False,
+        is_superuser=False,
+        last_login__isnull=True,
+        date_joined__lt=cutoff,
+    )
+    if email:
+        qs = qs.filter(email__iexact=email)
+    elif username:
+        qs = qs.filter(username__iexact=username)
+    else:
+        return
+
+    with transaction.atomic():
+        for candidate in qs.select_for_update():
+            if candidate.uploaded_documents.exists() or candidate.conversations.exists():
+                continue
+            candidate.delete()
+
+
 class RegisterSerializer(serializers.ModelSerializer):
     username = serializers.CharField(max_length=150)
     email = serializers.EmailField(max_length=254)
@@ -111,14 +143,20 @@ class RegisterSerializer(serializers.ModelSerializer):
         normalized = (value or '').strip()
         if not normalized:
             raise serializers.ValidationError("Username is required.")
-        if is_reserved_admin_username(normalized) or User.objects.filter(username__iexact=normalized).exists():
+        if is_reserved_admin_username(normalized):
+            raise serializers.ValidationError("This username is unavailable.")
+        _reclaim_abandoned_unverified_account(username=normalized)
+        if User.objects.filter(username__iexact=normalized).exists():
             # Generic validation message avoids disclosing reserved administrator identity
             raise serializers.ValidationError("This username is unavailable.")
         return normalized
 
     def validate_email(self, value):
         normalized = (value or '').strip().lower()
-        if is_reserved_admin_email(normalized) or User.objects.filter(email__iexact=normalized).exists():
+        if is_reserved_admin_email(normalized):
+            raise serializers.ValidationError("Registration could not be completed with this email address.")
+        _reclaim_abandoned_unverified_account(email=normalized)
+        if User.objects.filter(email__iexact=normalized).exists():
             # Generic message avoids enumerating or disclosing the canonical admin email
             raise serializers.ValidationError("Registration could not be completed with this email address.")
         return normalized
@@ -343,6 +381,12 @@ class CustomTokenRefreshSerializer(TokenRefreshSerializer):
                 session.revoked_reason = 'refresh_replay_detected'
                 session.save(update_fields=['revoked_at', 'revoked_reason'])
                 raise InvalidToken("Refresh token replay detected; session revoked.")
+
+            if getattr(settings, 'SIMPLE_JWT', {}).get('BLACKLIST_AFTER_ROTATION', True):
+                try:
+                    old_token.blacklist()
+                except Exception:
+                    pass
 
             # Rotate refresh & issue new short-lived access token (preserving absolute_expires_at)
             new_refresh = RefreshToken.for_user(user)

@@ -77,6 +77,7 @@ jobs:
         env:
           DEBUG: 'False'
           SECRET_KEY: 'ci-only-ephemeral-signing-key-for-automated-tests-only'
+          JWT_SIGNING_KEY: 'ci-only-ephemeral-jwt-signing-key-distinct-from-secret'
           DATABASE_URL: 'postgresql://morpheus_ci:ci_ephemeral_pg_password@localhost:5432/morpheus_ci'
           ALLOWED_HOSTS: 'localhost,127.0.0.1,testserver'
         run: |
@@ -88,6 +89,7 @@ jobs:
         env:
           DEBUG: 'False'
           SECRET_KEY: 'ci-only-ephemeral-signing-key-for-automated-tests-only'
+          JWT_SIGNING_KEY: 'ci-only-ephemeral-jwt-signing-key-distinct-from-secret'
           DATABASE_URL: ''
         run: |
           cd backend
@@ -97,6 +99,7 @@ jobs:
         env:
           DEBUG: 'False'
           SECRET_KEY: 'ci-only-ephemeral-signing-key-for-automated-tests-only'
+          JWT_SIGNING_KEY: 'ci-only-ephemeral-jwt-signing-key-distinct-from-secret'
           DATABASE_URL: 'postgresql://morpheus_ci:ci_ephemeral_pg_password@localhost:5432/morpheus_ci'
           CONN_MAX_AGE: '0'
         run: |

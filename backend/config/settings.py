@@ -23,6 +23,15 @@ if not _ENV_SECRET_KEY or _ENV_SECRET_KEY.startswith('django-insecure-'):
 else:
     SECRET_KEY = _ENV_SECRET_KEY
 
+# Independent JWT signing key (decoupled from Django session/CSRF SECRET_KEY)
+_ENV_JWT_SIGNING_KEY = os.getenv('JWT_SIGNING_KEY', '').strip()
+if _ENV_JWT_SIGNING_KEY:
+    JWT_SIGNING_KEY = _ENV_JWT_SIGNING_KEY
+elif DEBUG or _IS_TEST_RUN:
+    JWT_SIGNING_KEY = SECRET_KEY
+else:
+    JWT_SIGNING_KEY = SECRET_KEY
+
 ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,0.0.0.0,testserver').split(',') if h.strip()]
 if _IS_TEST_RUN and 'testserver' not in ALLOWED_HOSTS:
     ALLOWED_HOSTS.append('testserver')
@@ -38,6 +47,7 @@ INSTALLED_APPS = [
     # Third-party apps
     'rest_framework',
     'rest_framework_simplejwt',
+    'rest_framework_simplejwt.token_blacklist',
     'corsheaders',
     'django_filters',
     'drf_spectacular',
@@ -134,8 +144,9 @@ if DATABASE_URL.startswith('postgres://') or DATABASE_URL.startswith('postgresql
     db_options = {}
     if url.query:
         query_params = urllib.parse.parse_qs(url.query)
-        if 'sslmode' in query_params:
-            db_options['sslmode'] = query_params['sslmode'][0]
+        for param in ('sslmode', 'channel_binding', 'connect_timeout', 'hostaddr', 'options'):
+            if param in query_params:
+                db_options[param] = query_params[param][0]
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
@@ -259,10 +270,10 @@ REST_FRAMEWORK = {
         'accounts.throttles.ResilientScopedRateThrottle',
     ),
     'DEFAULT_THROTTLE_RATES': {
-        'anon': os.getenv('THROTTLE_ANON_RATE', '100/minute'),
+        'anon': os.getenv('THROTTLE_ANON_RATE', '60/minute'),
         'user': os.getenv('THROTTLE_USER_RATE', '240/minute'),
         'login': os.getenv('THROTTLE_LOGIN_RATE', '10/minute'),
-        'register': os.getenv('THROTTLE_REGISTER_RATE', '5/minute'),
+        'register': os.getenv('THROTTLE_REGISTER_RATE', '5/hour'),
         'otp_verify': os.getenv('THROTTLE_OTP_VERIFY_RATE', '10/minute'),
         'otp_resend': os.getenv('THROTTLE_OTP_RESEND_RATE', '5/minute'),
         'password_change': os.getenv('THROTTLE_PASSWORD_CHANGE_RATE', '5/minute'),
@@ -270,8 +281,10 @@ REST_FRAMEWORK = {
         'password_reset_verify': os.getenv('THROTTLE_PASSWORD_RESET_VERIFY_RATE', '15/minute'),
         'password_reset_confirm': os.getenv('THROTTLE_PASSWORD_RESET_CONFIRM_RATE', '10/minute'),
         'admin_mfa': os.getenv('THROTTLE_ADMIN_MFA_RATE', '10/minute'),
-        'chat': os.getenv('THROTTLE_CHAT_RATE', '30/minute'),
+        'token_refresh': os.getenv('THROTTLE_TOKEN_REFRESH_RATE', '30/minute'),
+        'chat': os.getenv('THROTTLE_CHAT_RATE', '20/minute'),
         'upload': os.getenv('THROTTLE_UPLOAD_RATE', '10/minute'),
+        'upload_hourly': os.getenv('THROTTLE_UPLOAD_HOURLY_RATE', '20/hour'),
         'admin_heavy': os.getenv('THROTTLE_ADMIN_HEAVY_RATE', '20/minute'),
     },
     'DEFAULT_FILTER_BACKENDS': (
@@ -290,13 +303,17 @@ SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=int(os.getenv('JWT_ACCESS_MINUTES', '30'))),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=int(os.getenv('JWT_REFRESH_DAYS', '7'))),
     'ROTATE_REFRESH_TOKENS': True,
-    'BLACKLIST_AFTER_ROTATION': False,
+    'BLACKLIST_AFTER_ROTATION': True,
+    'UPDATE_LAST_LOGIN': False,
     'ALGORITHM': 'HS256',
-    'SIGNING_KEY': SECRET_KEY,
+    'SIGNING_KEY': JWT_SIGNING_KEY,
     'AUTH_HEADER_TYPES': ('Bearer',),
     'USER_ID_FIELD': 'id',
     'USER_ID_CLAIM': 'user_id',
 }
+
+LOGIN_IDENTITY_MAX_ATTEMPTS_PER_HOUR = int(os.getenv('LOGIN_IDENTITY_MAX_ATTEMPTS_PER_HOUR', '8'))
+LOGIN_IDENTITY_WINDOW_SECONDS = int(os.getenv('LOGIN_IDENTITY_WINDOW_SECONDS', '3600'))
 
 # Canonical Exclusive Administrator & Session Security Configuration
 CANONICAL_ADMIN_USERNAME = os.getenv('CANONICAL_ADMIN_USERNAME', 'admin').strip()
@@ -337,6 +354,12 @@ SPECTACULAR_SETTINGS = {
 MAX_UPLOAD_SIZE = int(os.getenv('MAX_UPLOAD_SIZE', 25 * 1024 * 1024))
 MAX_BULK_UPLOAD_FILES = int(os.getenv('MAX_BULK_UPLOAD_FILES', '5'))
 MAX_BULK_UPLOAD_TOTAL_BYTES = int(os.getenv('MAX_BULK_UPLOAD_TOTAL_BYTES', str(28 * 1024 * 1024)))
+MAX_PERSONAL_DOCUMENTS_PER_USER = int(os.getenv('MAX_PERSONAL_DOCUMENTS_PER_USER', '100'))
+MAX_PERSONAL_STORAGE_BYTES = int(os.getenv('MAX_PERSONAL_STORAGE_BYTES', str(300 * 1024 * 1024)))
+MAX_GLOBAL_STORAGE_BYTES = int(os.getenv('MAX_GLOBAL_STORAGE_BYTES', str(2 * 1024 * 1024 * 1024)))
+MAX_ARCHIVE_ENTRIES = int(os.getenv('MAX_ARCHIVE_ENTRIES', '5000'))
+MAX_ARCHIVE_UNCOMPRESSED_BYTES = int(os.getenv('MAX_ARCHIVE_UNCOMPRESSED_BYTES', str(150 * 1024 * 1024)))
+MAX_PLAIN_TEXT_UPLOAD_BYTES = int(os.getenv('MAX_PLAIN_TEXT_UPLOAD_BYTES', str(5 * 1024 * 1024)))
 MAX_ACTIVE_INGESTIONS_PER_USER = int(os.getenv('MAX_ACTIVE_INGESTIONS_PER_USER', '5'))
 MAX_INGESTION_QUEUE_DEPTH = int(os.getenv('MAX_INGESTION_QUEUE_DEPTH', '50'))
 STALE_INGESTION_TIMEOUT_SECONDS = int(os.getenv('STALE_INGESTION_TIMEOUT_SECONDS', '300'))
@@ -363,7 +386,8 @@ RAG_MAX_HISTORY_MSG_CHARS = int(os.getenv('RAG_MAX_HISTORY_MSG_CHARS', '1200'))
 GEMINI_REQUEST_TIMEOUT_MS = int(os.getenv('GEMINI_REQUEST_TIMEOUT_MS', '30000'))
 GEMINI_MAX_OUTPUT_TOKENS = int(os.getenv('GEMINI_MAX_OUTPUT_TOKENS', '2048'))
 GEMINI_MAX_CONCURRENT_REQUESTS = int(os.getenv('GEMINI_MAX_CONCURRENT_REQUESTS', '6'))
-AI_USER_DAILY_REQUEST_LIMIT = int(os.getenv('AI_USER_DAILY_REQUEST_LIMIT', '150'))
+AI_MAX_CONCURRENT_STREAMS_PER_USER = int(os.getenv('AI_MAX_CONCURRENT_STREAMS_PER_USER', '2'))
+AI_USER_DAILY_REQUEST_LIMIT = int(os.getenv('AI_USER_DAILY_REQUEST_LIMIT', '100'))
 AI_GLOBAL_DAILY_REQUEST_LIMIT = int(os.getenv('AI_GLOBAL_DAILY_REQUEST_LIMIT', '3000'))
 
 # Logging Configuration
@@ -440,6 +464,7 @@ ADMIN_OTP_MAX_ATTEMPTS = int(os.getenv('ADMIN_OTP_MAX_ATTEMPTS', '5'))  # max at
 ADMIN_OTP_MAX_RESENDS_PER_HOUR = int(os.getenv('ADMIN_OTP_MAX_RESENDS_PER_HOUR', '5'))  # rolling hour cap
 ADMIN_OTP_AGGREGATE_MAX_ATTEMPTS = int(os.getenv('ADMIN_OTP_AGGREGATE_MAX_ATTEMPTS', '10'))  # across replacement challenges
 ADMIN_OTP_LOCKOUT_SECONDS = int(os.getenv('ADMIN_OTP_LOCKOUT_SECONDS', '1800'))  # 30-min lockout window
+UNVERIFIED_ACCOUNT_TTL_HOURS = int(os.getenv('UNVERIFIED_ACCOUNT_TTL_HOURS', '24'))
 PASSWORD_RESET_OTP_EXPIRY_SECONDS = int(os.getenv('PASSWORD_RESET_OTP_EXPIRY_SECONDS', '300'))  # 5 minutes
 PASSWORD_RESET_OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv('PASSWORD_RESET_OTP_RESEND_COOLDOWN_SECONDS', '60'))  # 60 seconds
 PASSWORD_RESET_OTP_MAX_ATTEMPTS = int(os.getenv('PASSWORD_RESET_OTP_MAX_ATTEMPTS', '5'))

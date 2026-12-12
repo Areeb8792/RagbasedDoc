@@ -3,8 +3,9 @@ import uuid
 import hashlib
 from datetime import timedelta
 from django.utils import timezone
-from django.db import models
+from django.db import models, transaction
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from rest_framework import generics, status, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -24,9 +25,79 @@ from .services.ingestion import DocumentIngestionPipeline, NON_TERMINAL_STATUSES
 from config.rls import rls_context
 from .services.validators import sanitize_upload_filename, validate_uploaded_document_file
 from .services.conflict_detector import PolicyConflictDetector
-from rag.services.gemini_service import gemini_service
+from rag.services.gemini_service import gemini_service, AIQuotaExceededError
 from accounts.permissions import IsAdminRole
+from accounts.throttles import ResilientScopedRateThrottle, UploadHourlyRateThrottle
 from audit.services import log_audit_event
+
+User = get_user_model()
+
+
+def _enforce_personal_storage_quota(user, incoming_count: int = 1, incoming_bytes: int = 0):
+    """
+    Transactional enforcement of personal document count (100), per-user storage
+    (300 MB), and platform global storage safeguards. Caller must run inside
+    `transaction.atomic()` after acquiring a row lock on `user`.
+    """
+    max_docs = int(getattr(settings, 'MAX_PERSONAL_DOCUMENTS_PER_USER', 100))
+    max_bytes = int(getattr(settings, 'MAX_PERSONAL_STORAGE_BYTES', 300 * 1024 * 1024))
+    max_global_bytes = int(getattr(settings, 'MAX_GLOBAL_STORAGE_BYTES', 2 * 1024 * 1024 * 1024))
+
+    user_docs = Document.objects.filter(uploaded_by=user, is_personal=True)
+    agg = user_docs.aggregate(
+        total_count=models.Count('id'),
+        total_bytes=models.Sum('file_size'),
+    )
+    cur_count = int(agg.get('total_count') or 0)
+    cur_bytes = int(agg.get('total_bytes') or 0)
+
+    if cur_count + incoming_count > max_docs:
+        return Response(
+            {
+                'success': False,
+                'error': {
+                    'code': 'personal_document_limit_exceeded',
+                    'message': f'Personal document quota reached ({cur_count}/{max_docs} documents). Delete older documents before uploading more.',
+                },
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if cur_bytes + incoming_bytes > max_bytes:
+        return Response(
+            {
+                'success': False,
+                'error': {
+                    'code': 'personal_storage_quota_exceeded',
+                    'message': f'Personal storage limit ({max_bytes // (1024 * 1024)} MB) would be exceeded.',
+                },
+            },
+            status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        )
+
+    with rls_context(scope='admin_analytics'):
+        global_bytes = int(Document.objects.aggregate(total=models.Sum('file_size')).get('total') or 0)
+    if global_bytes + incoming_bytes > max_global_bytes:
+        return Response(
+            {
+                'success': False,
+                'error': {
+                    'code': 'global_storage_capacity_reached',
+                    'message': 'Platform document storage capacity reached. Please contact support.',
+                },
+            },
+            status=status.HTTP_507_INSUFFICIENT_STORAGE,
+        )
+    return None
+
+
+def _cleanup_document_file(doc_or_file) -> None:
+    try:
+        storage_field = getattr(doc_or_file, 'stored_file', doc_or_file)
+        if storage_field and getattr(storage_field, 'name', None):
+            storage_field.delete(save=False)
+    except Exception:
+        pass
 
 
 def _enforce_ingestion_quota(user, incoming_count: int = 1):
@@ -89,6 +160,7 @@ class DocumentListCreateView(generics.ListCreateAPIView):
     def get_throttles(self):
         if self.request.method == 'POST':
             self.throttle_scope = 'upload'
+            return [ResilientScopedRateThrottle(), UploadHourlyRateThrottle()]
         return super().get_throttles()
 
     def get_permissions(self):
@@ -135,7 +207,7 @@ class DocumentListCreateView(generics.ListCreateAPIView):
             'task_id': dispatch.get('task_id'),
             'message': msg,
             'document': DocumentSerializer(document).data
-        }, status=status.HTTP_201_CREATED)
+        }, status=status.HTTP_202_ACCEPTED if (dispatch['async'] and document.document_status != 'indexed') else status.HTTP_201_CREATED)
 
 class DocumentDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = Document.objects.all()
@@ -180,6 +252,11 @@ class DocumentDetailView(generics.RetrieveUpdateDestroyAPIView):
 class DocumentReprocessView(APIView):
     permission_classes = [IsAdminRole]
     throttle_scope = 'upload'
+
+    def get_throttles(self):
+        if self.request.method == 'POST':
+            return [ResilientScopedRateThrottle(), UploadHourlyRateThrottle()]
+        return super().get_throttles()
 
     def post(self, request, id):
         doc = get_object_or_404(Document, id=id, is_personal=False)
@@ -356,11 +433,16 @@ class PersonalDocumentBulkUploadView(APIView):
     """
     Upload and queue multiple files at once into an optional collection/folder.
     Enforces strict file count, per-file size, aggregate request size, magic bytes,
-    and per-user background ingestion quotas.
+    personal storage quotas, and per-user background ingestion quotas.
     """
     parser_classes = [MultiPartParser, FormParser]
     permission_classes = [permissions.IsAuthenticated]
     throttle_scope = 'upload'
+
+    def get_throttles(self):
+        if self.request.method == 'POST':
+            return [ResilientScopedRateThrottle(), UploadHourlyRateThrottle()]
+        return super().get_throttles()
 
     def post(self, request):
         files = request.FILES.getlist('files') or request.FILES.getlist('file')
@@ -393,41 +475,71 @@ class PersonalDocumentBulkUploadView(APIView):
                 return Response({'error': 'Specified folder does not exist or access denied.'}, status=status.HTTP_404_NOT_FOUND)
 
         created_docs = []
+        valid_files = []
         errors = []
 
         for f in files:
             try:
                 safe_name, file_ext = validate_uploaded_document_file(f)
+                valid_files.append((f, safe_name, file_ext))
             except DjangoValidationError as exc:
                 safe_display, _ = sanitize_upload_filename(getattr(f, 'name', 'file'))
                 err_msg = exc.messages[0] if exc.messages else str(exc)
                 errors.append(f"{safe_display}: {err_msg}")
-                continue
 
-            hasher = hashlib.sha256()
-            for chunk in f.chunks():
-                hasher.update(chunk)
-            checksum = hasher.hexdigest()
+        if not valid_files:
+            return Response({
+                'success': False,
+                'uploaded_count': 0,
+                'documents': [],
+                'errors': errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
 
-            title = safe_name.rsplit('.', 1)[0].replace('_', ' ').replace('-', ' ').title()
-
-            doc = Document.objects.create(
-                title=title[:255],
-                original_filename=safe_name,
-                stored_file=f,
-                file_type=file_ext or 'pdf',
-                is_personal=True,
-                collection=collection,
-                category=collection.name if collection else 'Personal Research',
-                uploaded_by=request.user,
-                visibility='private',
-                checksum=checksum,
-                file_size=f.size,
-                document_status='uploaded'
+        valid_total_bytes = sum(max(0, getattr(vf[0], 'size', 0)) for vf in valid_files)
+        created_doc_objs = []
+        with transaction.atomic():
+            User.objects.select_for_update().filter(pk=request.user.pk).first()
+            storage_resp = _enforce_personal_storage_quota(
+                request.user,
+                incoming_count=len(valid_files),
+                incoming_bytes=valid_total_bytes,
             )
+            if storage_resp is not None:
+                return storage_resp
 
-            DocumentIngestionPipeline.trigger_ingestion(str(doc.id))
+            try:
+                for f, safe_name, file_ext in valid_files:
+                    hasher = hashlib.sha256()
+                    for chunk in f.chunks():
+                        hasher.update(chunk)
+                    checksum = hasher.hexdigest()
+                    title = safe_name.rsplit('.', 1)[0].replace('_', ' ').replace('-', ' ').title()
+                    doc = Document.objects.create(
+                        title=title[:255],
+                        original_filename=safe_name,
+                        stored_file=f,
+                        file_type=file_ext or 'pdf',
+                        is_personal=True,
+                        collection=collection,
+                        category=collection.name if collection else 'Personal Research',
+                        uploaded_by=request.user,
+                        visibility='private',
+                        checksum=checksum,
+                        file_size=f.size,
+                        document_status='uploaded',
+                    )
+                    created_doc_objs.append(doc)
+            except Exception:
+                for doc in created_doc_objs:
+                    _cleanup_document_file(doc)
+                raise
+
+        any_async = False
+        for doc in created_doc_objs:
+            dispatch = DocumentIngestionPipeline.trigger_ingestion(str(doc.id))
             doc.refresh_from_db()
+            if dispatch['async'] and doc.document_status != 'indexed':
+                any_async = True
             created_docs.append(DocumentSerializer(doc).data)
 
         return Response({
@@ -435,7 +547,7 @@ class PersonalDocumentBulkUploadView(APIView):
             'uploaded_count': len(created_docs),
             'documents': created_docs,
             'errors': errors
-        }, status=status.HTTP_201_CREATED if created_docs else status.HTTP_400_BAD_REQUEST)
+        }, status=status.HTTP_202_ACCEPTED if any_async else status.HTTP_201_CREATED)
 
 
 class PersonalDocumentListCreateView(generics.ListCreateAPIView):
@@ -453,6 +565,7 @@ class PersonalDocumentListCreateView(generics.ListCreateAPIView):
     def get_throttles(self):
         if self.request.method == 'POST':
             self.throttle_scope = 'upload'
+            return [ResilientScopedRateThrottle(), UploadHourlyRateThrottle()]
         return super().get_throttles()
 
     def get_queryset(self):
@@ -476,7 +589,25 @@ class PersonalDocumentListCreateView(generics.ListCreateAPIView):
 
         upload_serializer = DocumentUploadSerializer(data=request.data, context={'request': request})
         upload_serializer.is_valid(raise_exception=True)
-        document = upload_serializer.save(is_personal=True, visibility='private')
+        validated_file = upload_serializer.validated_data.get('file') or upload_serializer.validated_data.get('stored_file')
+        incoming_bytes = int(getattr(validated_file, 'size', 0) or 0)
+
+        document = None
+        with transaction.atomic():
+            User.objects.select_for_update().filter(pk=request.user.pk).first()
+            storage_resp = _enforce_personal_storage_quota(
+                request.user,
+                incoming_count=1,
+                incoming_bytes=incoming_bytes,
+            )
+            if storage_resp is not None:
+                return storage_resp
+            try:
+                document = upload_serializer.save(is_personal=True, visibility='private')
+            except Exception:
+                if document is not None:
+                    _cleanup_document_file(document)
+                raise
 
         dispatch = DocumentIngestionPipeline.trigger_ingestion(str(document.id))
         document.refresh_from_db()
@@ -493,8 +624,7 @@ class PersonalDocumentListCreateView(generics.ListCreateAPIView):
             'task_id': dispatch.get('task_id'),
             'message': msg,
             'document': DocumentSerializer(document).data
-        }, status=status.HTTP_201_CREATED)
-
+        }, status=status.HTTP_202_ACCEPTED if (dispatch['async'] and document.document_status != 'indexed') else status.HTTP_201_CREATED)
 
 class PersonalDocumentDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = DocumentSerializer
@@ -522,6 +652,11 @@ class PersonalDocumentDetailView(generics.RetrieveUpdateDestroyAPIView):
 class PersonalDocumentReprocessView(APIView):
     permission_classes = [permissions.IsAuthenticated]
     throttle_scope = 'upload'
+
+    def get_throttles(self):
+        if self.request.method == 'POST':
+            return [ResilientScopedRateThrottle(), UploadHourlyRateThrottle()]
+        return super().get_throttles()
 
     def post(self, request, id):
         doc = get_object_or_404(Document, id=id, uploaded_by=request.user, is_personal=True)
@@ -565,7 +700,12 @@ class DocumentSummarizeView(APIView):
             return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
 
         chunks = list(doc.chunks.all().order_by('chunk_index'))
-        summary_data = gemini_service.summarize_document(chunks, doc.title, doc.file_type, user=request.user)
+        try:
+            summary_data = gemini_service.summarize_document(chunks, doc.title, doc.file_type, user=request.user)
+        except AIQuotaExceededError as qe:
+            resp = Response({'error': str(qe), 'code': 'ai_quota_exceeded'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(qe.retry_after)
+            return resp
         return Response({
             'success': True,
             'document_id': str(doc.id),
@@ -590,7 +730,12 @@ class DocumentStudyMaterialView(APIView):
             return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
 
         chunks = list(doc.chunks.all().order_by('chunk_index'))
-        materials = gemini_service.generate_study_materials(chunks, doc.title, user=request.user)
+        try:
+            materials = gemini_service.generate_study_materials(chunks, doc.title, user=request.user)
+        except AIQuotaExceededError as qe:
+            resp = Response({'error': str(qe), 'code': 'ai_quota_exceeded'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(qe.retry_after)
+            return resp
         return Response({
             'success': True,
             'document_id': str(doc.id),

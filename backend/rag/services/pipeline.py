@@ -2,7 +2,7 @@ import time
 import logging
 from typing import Dict, Any, List, Generator, Tuple
 from .retriever import retriever
-from .gemini_service import gemini_service
+from .gemini_service import gemini_service, AIQuotaExceededError
 from analytics.models import KnowledgeGap
 
 logger = logging.getLogger(__name__)
@@ -140,8 +140,10 @@ class RAGPipeline:
                     language=language,
                     user=user,
                 )
+        except AIQuotaExceededError:
+            raise
         except Exception as e:
-            logger.error(f"[RAG-PIPELINE] LLM generation failure for query '{query}': {e}", exc_info=True)
+            logger.error(f"[RAG-PIPELINE] LLM generation failure: {type(e).__name__}", exc_info=True)
             return {
                 'answer': "An error occurred while generating the answer. Please click retry to generate again.",
                 'insufficient_evidence': True,
@@ -219,7 +221,7 @@ class RAGPipeline:
     ) -> Generator[Tuple[str, Any], None, None]:
         t_pipeline_start = time.perf_counter()
         username = getattr(user, 'username', 'anonymous') if user else 'anonymous'
-        logger.info(f"[RAG-PIPELINE-STREAM] Stream started: query='{query[:60]}' | user='{username}' | scope='{scope}'")
+        logger.info(f"[RAG-PIPELINE-STREAM] Stream started: user='{username}' | scope='{scope}' | query_len={len(query or '')}")
 
         yield ('status', 'Searching documents...')
 

@@ -123,7 +123,7 @@ class ProductionHardeningTests(TestCase):
             with patch('documents.tasks.process_document_task.delay', fake_delay):
                 valid_txt = SimpleUploadedFile('notes.txt', b'Detailed syllabus notes covering distributed consensus.', content_type='text/plain')
                 res_up = self.client.post('/api/v1/documents/personal/', {'title': 'Async Test', 'file': valid_txt}, format='multipart')
-                self.assertEqual(res_up.status_code, status.HTTP_201_CREATED)
+                self.assertEqual(res_up.status_code, status.HTTP_202_ACCEPTED)
                 self.assertTrue(res_up.data.get('async_queued'))
                 self.assertEqual(res_up.data['document']['document_status'], 'pending')
                 fake_delay.assert_called_once()

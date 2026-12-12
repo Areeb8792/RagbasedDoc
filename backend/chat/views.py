@@ -23,7 +23,11 @@ from .serializers import (
     MessageSerializer, SavedAnswerSerializer
 )
 from rag.services.pipeline import RAGPipeline
-from rag.services.gemini_service import gemini_service
+from rag.services.gemini_service import (
+    gemini_service,
+    AIQuotaExceededError,
+    AIConcurrentStreamLimitError,
+)
 from documents.models import Document, DocumentChunk, KnowledgeCollection
 
 ALLOWED_CHAT_SCOPES = {'all', 'institutional', 'personal_all', 'collection', 'document'}
@@ -158,8 +162,15 @@ class AskQuestionView(APIView):
         start_req_time = time.time()
         username = getattr(request.user, 'username', 'anonymous')
         user_role = getattr(request.user, 'role', 'student')
-        logger.info(f"[CHAT-API] Request received: user='{username}' (ID: {request.user.id}, role: {user_role}) | query='{question[:60]}' | conv_id={conversation_id}")
+        logger.info(f"[CHAT-API] Request received: user='{username}' (ID: {request.user.id}, role: {user_role}) | query_len={len(question)} | conv_id={conversation_id}")
         logger.info(f"[CHAT-API] Scope selected: scope='{active_scope}' | collection_id={active_collection} | document_id={active_document}")
+
+        try:
+            gemini_service.check_user_quota_available(request.user)
+        except AIQuotaExceededError as qe:
+            resp = Response({'error': str(qe), 'code': 'ai_quota_exceeded'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(qe.retry_after)
+            return resp
 
         # 2. Persist user message
         user_message = Message.objects.create(
@@ -173,16 +184,21 @@ class AskQuestionView(APIView):
         history_payload = [{'role': m.role, 'content': m.content} for m in past_messages]
 
         # 4. Execute Grounded RAG Pipeline with Scope Isolation
-        rag_output = RAGPipeline.execute(
-            query=question,
-            user=request.user,
-            conversation_history=history_payload,
-            category_filter=category_filter,
-            language=language,
-            scope=active_scope,
-            collection_id=active_collection,
-            document_id=active_document
-        )
+        try:
+            rag_output = RAGPipeline.execute(
+                query=question,
+                user=request.user,
+                conversation_history=history_payload,
+                category_filter=category_filter,
+                language=language,
+                scope=active_scope,
+                collection_id=active_collection,
+                document_id=active_document
+            )
+        except AIQuotaExceededError as qe:
+            resp = Response({'error': str(qe), 'code': 'ai_quota_exceeded'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(qe.retry_after)
+            return resp
 
         raw_answer = (rag_output.get('answer') or '').strip()
         if not raw_answer:
@@ -297,29 +313,49 @@ class AskQuestionStreamView(APIView):
         category_filter = request.data.get('category')
         language = request.data.get('language', 'English')
 
-        if conversation_id:
-            try:
-                conv_uuid = _parse_optional_uuid(conversation_id, 'conversation_id')
-            except ValueError as err:
-                return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
-            conversation = get_object_or_404(
-                Conversation,
-                id=conv_uuid,
-                user=request.user
-            )
-        else:
-            title = question[:50].strip() + ("..." if len(question) > 50 else "")
-            conversation = Conversation.objects.create(
-                user=request.user,
-                title=title
-            )
+        try:
+            gemini_service.check_user_quota_available(request.user)
+        except AIQuotaExceededError as qe:
+            resp = Response({'error': str(qe), 'code': 'ai_quota_exceeded'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(qe.retry_after)
+            return resp
 
         try:
-            active_scope, active_collection, active_document = _resolve_chat_targets(
-                request.user, conversation, request.data
-            )
-        except ValueError as err:
-            return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
+            stream_slot = gemini_service.acquire_stream_slot(request.user)
+        except AIConcurrentStreamLimitError as cle:
+            resp = Response({'error': str(cle), 'code': 'concurrent_stream_limit'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(cle.retry_after)
+            return resp
+
+        try:
+            if conversation_id:
+                try:
+                    conv_uuid = _parse_optional_uuid(conversation_id, 'conversation_id')
+                except ValueError as err:
+                    gemini_service.release_stream_slot(request.user, stream_slot)
+                    return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
+                conversation = get_object_or_404(
+                    Conversation,
+                    id=conv_uuid,
+                    user=request.user
+                )
+            else:
+                title = question[:50].strip() + ("..." if len(question) > 50 else "")
+                conversation = Conversation.objects.create(
+                    user=request.user,
+                    title=title
+                )
+
+            try:
+                active_scope, active_collection, active_document = _resolve_chat_targets(
+                    request.user, conversation, request.data
+                )
+            except ValueError as err:
+                gemini_service.release_stream_slot(request.user, stream_slot)
+                return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            gemini_service.release_stream_slot(request.user, stream_slot)
+            raise
 
         conversation.scope = active_scope
         conversation.collection_id = active_collection
@@ -339,7 +375,7 @@ class AskQuestionStreamView(APIView):
 
         stream_user = request.user
 
-        def sse_event_stream():
+        def _sse_body():
             with rls_context(user=stream_user):
                 try:
                     # Initial connected event
@@ -464,9 +500,15 @@ class AskQuestionStreamView(APIView):
                     yield f"data: {final_event}\n\n"
 
                 except Exception as stream_err:
-                    logger.error(f"[SSE-STREAM] Exception in stream generation: {stream_err}", exc_info=True)
+                    logger.error(f"[SSE-STREAM] Exception in stream generation: {type(stream_err).__name__}", exc_info=True)
                     err_data = json.dumps({'event': 'error', 'error': 'An error occurred while generating the response.'})
                     yield f"data: {err_data}\n\n"
+
+        def sse_event_stream():
+            try:
+                yield from _sse_body()
+            finally:
+                gemini_service.release_stream_slot(stream_user, stream_slot)
 
         response = StreamingHttpResponse(sse_event_stream(), content_type='text/event-stream')
         response['Cache-Control'] = 'no-cache'

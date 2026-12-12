@@ -39,7 +39,9 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response interceptor: transparent HttpOnly cookie refresh on 401
+let refreshPromise = null;
+
+// Response interceptor: transparent single-flight HttpOnly cookie refresh on 401
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -59,19 +61,24 @@ api.interceptors.response.use(
     ) {
       originalRequest._retry = true;
       try {
-        const csrfToken = getCookie('csrftoken');
-        await axios.post(
-          `${API_BASE_URL}/auth/refresh/`,
-          {},
-          {
-            withCredentials: true,
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Auth-Transport': 'cookie',
-              ...(csrfToken ? { 'X-CSRFToken': csrfToken } : {}),
-            },
-          }
-        );
+        if (!refreshPromise) {
+          const csrfToken = getCookie('csrftoken');
+          refreshPromise = axios.post(
+            `${API_BASE_URL}/auth/refresh/`,
+            {},
+            {
+              withCredentials: true,
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Auth-Transport': 'cookie',
+                ...(csrfToken ? { 'X-CSRFToken': csrfToken } : {}),
+              },
+            }
+          ).finally(() => {
+            refreshPromise = null;
+          });
+        }
+        await refreshPromise;
         return api(originalRequest);
       } catch (refreshErr) {
         localStorage.removeItem('user');

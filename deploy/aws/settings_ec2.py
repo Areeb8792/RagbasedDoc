@@ -19,6 +19,8 @@ X_FRAME_OPTIONS = "DENY"
 
 if not os.environ.get("SECRET_KEY") or SECRET_KEY.startswith("django-insecure-"):
     raise ImproperlyConfigured("Set the existing production signing key.")
+if not os.environ.get("JWT_SIGNING_KEY") or JWT_SIGNING_KEY == SECRET_KEY:
+    raise ImproperlyConfigured("Set an independent JWT_SIGNING_KEY distinct from SECRET_KEY in production.")
 if not GEMINI_API_KEY:
     raise ImproperlyConfigured("Missing Morpheus Gemini configuration.")
 

@@ -27,7 +27,7 @@ if [[ ! -f "$release/DEPENDENCIES_READY" ]]; then
     }
     trap cleanup EXIT
     cp -R "$src/backend" "$src/frontend" "$release/"
-    cp "$src"/{REVISION,preflight.py,wsgi_ec2.py,settings_ec2.py,runtime.env,morpheus.service,morpheus-celery.service,nginx-site.conf,nginx-ratelimit.conf,journald.conf} "$release/"
+    cp "$src"/{REVISION,preflight.py,wsgi_ec2.py,settings_ec2.py,runtime.env,morpheus.service,morpheus-celery.service,morpheus-maintenance.service,morpheus-maintenance.timer,nginx-site.conf,nginx-ratelimit.conf,journald.conf} "$release/"
     [[ -f "$src/GIT_COMMIT" ]] && cp "$src/GIT_COMMIT" "$release/GIT_COMMIT" || true
     # Use release-local settings during checks and at runtime.
     mv "$release/settings_ec2.py" "$release/wsgi_ec2.py" "$release/backend/"

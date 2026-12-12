@@ -79,14 +79,14 @@ USE_SSM=false
 if [[ "$TRANSPORT" == "ssm" ]]; then
     USE_SSM=true
 elif [[ "$TRANSPORT" == "auto" && -x "$AWS_BIN" ]] && command -v session-manager-plugin >/dev/null 2>&1; then
-    if [[ "$( "$AWS_BIN" ssm describe-instance-information --region "$REGION" --filters "Key=InstanceIds,Values=$INSTANCE_ID" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true )" == "Online" ]]; then
+    if [[ "$( "$AWS_BIN" ssm describe-instance-information --region "$REGION" --cli-connect-timeout 2 --cli-read-timeout 10 --filters "Key=InstanceIds,Values=$INSTANCE_ID" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true )" == "Online" ]]; then
         USE_SSM=true
     fi
 fi
 
 if [[ "$USE_SSM" == true ]]; then
     HOST="ubuntu@$INSTANCE_ID"
-    SSH_OPTS=(-F /dev/null -o StrictHostKeyChecking=accept-new -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15 -o "ProxyCommand=$AWS_BIN ssm start-session --region $REGION --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p")
+    SSH_OPTS=(-F /dev/null -o StrictHostKeyChecking=accept-new -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=35 -o "ProxyCommand=$AWS_BIN ssm start-session --region $REGION --cli-connect-timeout 2 --cli-read-timeout 10 --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p")
     ACTIVE_TRANSPORT="ssm"
 else
     HOST="ubuntu@13.215.85.186"
