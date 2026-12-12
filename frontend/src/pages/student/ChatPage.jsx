@@ -12,8 +12,6 @@ import {
   Sparkles,
   Send,
   Plus,
-  Trash2,
-  Download,
   Mic,
   MicOff,
   Copy,
@@ -33,9 +31,6 @@ import {
   History,
   ChevronDown,
   Check,
-  File,
-  CheckCircle2,
-  RefreshCw,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -48,7 +43,6 @@ export const ChatPage = () => {
   const [currentConversationId, setCurrentConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [inputQuery, setInputQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('');
   const [loading, setLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
 
@@ -244,7 +238,7 @@ export const ChatPage = () => {
         }
       }
       toast.success('Inquiry removed.');
-    } catch (err) {
+    } catch {
       toast.error('Failed to remove inquiry.');
     }
   };
@@ -257,7 +251,7 @@ export const ChatPage = () => {
         prev.map((c) => (c.id === conversationId ? { ...c, title: newTitle.trim() } : c))
       );
       toast.success('Conversation renamed.');
-    } catch (err) {
+    } catch {
       toast.error('Failed to rename conversation.');
     }
   };
@@ -531,7 +525,7 @@ export const ChatPage = () => {
         toast.success('Answer saved to bookmarks.');
         setMessages([...messages]);
       }
-    } catch (err) {
+    } catch {
       toast.error('Failed to update bookmark.');
     }
   };

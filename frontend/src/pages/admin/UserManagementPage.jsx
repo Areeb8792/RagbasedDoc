@@ -20,6 +20,7 @@ export const UserManagementPage = () => {
   const [saving, setSaving] = useState(false);
 
   const fetchUsers = useCallback(async () => {
+    await Promise.resolve();
     setLoading(true);
     try {
       const params = {};
@@ -35,7 +36,7 @@ export const UserManagementPage = () => {
   }, [search, roleFilter]);
 
   useEffect(() => {
-    fetchUsers();
+    void Promise.resolve().then(() => fetchUsers());
   }, [fetchUsers]);
 
   const handleOpenEdit = (u) => {

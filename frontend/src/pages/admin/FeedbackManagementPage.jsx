@@ -17,6 +17,7 @@ export const FeedbackManagementPage = () => {
   const [saving, setSaving] = useState(false);
 
   const fetchFeedback = useCallback(async () => {
+    await Promise.resolve();
     setLoading(true);
     try {
       const data = await adminService.getFeedbackList();
@@ -29,7 +30,7 @@ export const FeedbackManagementPage = () => {
   }, []);
 
   useEffect(() => {
-    fetchFeedback();
+    void Promise.resolve().then(() => fetchFeedback());
   }, [fetchFeedback]);
 
   const handleOpenReview = (fb) => {

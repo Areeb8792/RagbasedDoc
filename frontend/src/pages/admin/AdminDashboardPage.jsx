@@ -2,18 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { adminService } from '../../services/adminService';
 import {
-  Users,
   Files,
   HelpCircle,
   ThumbsUp,
-  Clock,
-  CheckCircle2,
-  AlertTriangle,
-  ArrowRight,
   TrendingUp,
-  ShieldCheck,
-  Zap,
-  Activity
 } from 'lucide-react';
 import {
   ResponsiveContainer,

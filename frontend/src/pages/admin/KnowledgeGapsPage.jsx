@@ -20,6 +20,7 @@ export const KnowledgeGapsPage = () => {
   const [faqCreating, setFaqCreating] = useState(false);
 
   const fetchGaps = useCallback(async () => {
+    await Promise.resolve();
     setLoading(true);
     try {
       const data = await adminService.getKnowledgeGaps();
@@ -32,7 +33,7 @@ export const KnowledgeGapsPage = () => {
   }, []);
 
   useEffect(() => {
-    fetchGaps();
+    void Promise.resolve().then(() => fetchGaps());
   }, [fetchGaps]);
 
   const handleOpenEdit = (gap) => {

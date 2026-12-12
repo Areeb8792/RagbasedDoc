@@ -11,7 +11,6 @@ import {
   FileSpreadsheet,
   Search,
   Sparkles,
-  BookOpen,
   Brain,
   MessageSquare,
   Eye,
@@ -19,15 +18,8 @@ import {
   RefreshCw,
   CheckCircle2,
   AlertCircle,
-  Clock,
-  ChevronRight,
-  Layers,
-  HelpCircle,
   RotateCw,
   X,
-  ExternalLink,
-  Sliders,
-  Filter,
   Check
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -93,6 +85,7 @@ export const MyDocumentsPage = () => {
   // Fetch Collections & Documents
   const loadData = useCallback(async () => {
     try {
+      await Promise.resolve();
       setLoading(true);
       const [collsData, docsData] = await Promise.all([
         documentIntelligenceService.getCollections(),
@@ -111,7 +104,7 @@ export const MyDocumentsPage = () => {
   }, [selectedCollection]);
 
   useEffect(() => {
-    loadData();
+    void Promise.resolve().then(() => loadData());
   }, [loadData]);
 
   useEffect(() => {
@@ -254,7 +247,7 @@ export const MyDocumentsPage = () => {
       setNewCollectionData({ name: '', description: '', color: '#EA7957' });
       setIsCreateCollectionOpen(false);
       loadData();
-    } catch (err) {
+    } catch {
       toast.error('Failed to create collection.');
     } finally {
       setCreatingCollection(false);
@@ -270,7 +263,7 @@ export const MyDocumentsPage = () => {
       await documentIntelligenceService.deletePersonalDocument(id);
       toast.success('Document deleted.');
       setDocuments((prev) => prev.filter((d) => d.id !== id));
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete document.');
     }
   };
@@ -282,7 +275,7 @@ export const MyDocumentsPage = () => {
       await documentIntelligenceService.reprocessPersonalDocument(id);
       toast.success('Reprocessing complete!', { id: 'reprocess' });
       loadData();
-    } catch (err) {
+    } catch {
       toast.error('Reprocessing failed.', { id: 'reprocess' });
     }
   };
@@ -294,7 +287,7 @@ export const MyDocumentsPage = () => {
     try {
       const data = await documentIntelligenceService.getDocumentPreview(doc.id);
       setPreviewDoc(data);
-    } catch (err) {
+    } catch {
       toast.error('Could not load preview text.');
     } finally {
       setPreviewLoading(false);
@@ -309,7 +302,7 @@ export const MyDocumentsPage = () => {
     try {
       const data = await documentIntelligenceService.summarizeDocument(doc.id);
       setSummaryData(data.summary);
-    } catch (err) {
+    } catch {
       toast.error('Could not generate document summary.');
     } finally {
       setSummaryLoading(false);
@@ -327,7 +320,7 @@ export const MyDocumentsPage = () => {
     try {
       const data = await documentIntelligenceService.getStudyMaterials(doc.id);
       setStudyData(data.study_materials);
-    } catch (err) {
+    } catch {
       toast.error('Could not generate study materials.');
     } finally {
       setStudyLoading(false);
@@ -359,7 +352,6 @@ export const MyDocumentsPage = () => {
   // Calculate summary metrics
   const totalDocs = documents.length;
   const totalChunks = documents.reduce((sum, d) => sum + (d.chunks_count || 0), 0);
-  const totalPages = documents.reduce((sum, d) => sum + (d.page_count || 1), 0);
 
   // File type icon helper
   const getFileIcon = (fileType) => {
@@ -692,7 +684,6 @@ export const MyDocumentsPage = () => {
             {filteredDocuments.map((doc) => {
               const isIndexed = doc.document_status === 'indexed';
               const isFailed = doc.document_status === 'failed' || doc.document_status === 'ocr_required';
-              const isProcessing = !isIndexed && !isFailed;
 
               return (
                 <div

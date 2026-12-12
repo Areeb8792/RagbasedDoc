@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { documentService } from '../../services/documentService';
 import {
-  Files,
   Upload,
   RefreshCw,
   Trash2,
@@ -11,10 +10,8 @@ import {
   AlertCircle,
   Clock,
   X,
-  FileText,
   Search,
-  Loader2,
-  Zap
+  Loader2
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -48,6 +45,7 @@ export const DocumentManagementPage = () => {
   const [comparing, setComparing] = useState(false);
 
   const fetchDocs = useCallback(async () => {
+    await Promise.resolve();
     setLoading(true);
     try {
       const params = {};
@@ -63,7 +61,7 @@ export const DocumentManagementPage = () => {
   }, [statusFilter, search]);
 
   useEffect(() => {
-    fetchDocs();
+    void Promise.resolve().then(() => fetchDocs());
   }, [fetchDocs]);
 
   useEffect(() => {
@@ -134,7 +132,7 @@ export const DocumentManagementPage = () => {
       await documentService.deleteDocument(docId);
       toast.success('Document deleted successfully.');
       fetchDocs();
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete document.');
     }
   };
@@ -145,7 +143,7 @@ export const DocumentManagementPage = () => {
     try {
       const data = await documentService.getDocumentChunks(doc.id);
       setChunksList(data.results || data || []);
-    } catch (err) {
+    } catch {
       toast.error('Failed to load document chunks.');
     } finally {
       setChunksLoading(false);
@@ -163,7 +161,7 @@ export const DocumentManagementPage = () => {
     try {
       const result = await documentService.comparePolicies(compareDoc1, compareDoc2);
       setComparisonResult(result);
-    } catch (err) {
+    } catch {
       toast.error('Failed to run comparison.');
     } finally {
       setComparing(false);

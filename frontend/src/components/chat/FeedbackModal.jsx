@@ -18,7 +18,7 @@ export const FeedbackModal = ({ isOpen, onClose, messageId, initialRating = 'hel
       await chatService.submitFeedback(messageId, rating, issueType, comment);
       toast.success('Thank you for helping maintain institutional ground-truth!');
       onClose();
-    } catch (err) {
+    } catch {
       toast.error('Failed to submit feedback.');
     } finally {
       setLoading(false);

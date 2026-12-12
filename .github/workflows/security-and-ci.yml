@@ -71,7 +71,7 @@ jobs:
 
       - name: Python Dependency Vulnerability Audit (pip-audit)
         run: |
-          pip-audit -r backend/requirements.txt --ignore-vuln GHSA-0000 || pip-audit -r backend/requirements.txt
+          pip-audit -r backend/requirements.lock --no-deps --disable-pip
 
       - name: Django system checks & migration consistency
         env:

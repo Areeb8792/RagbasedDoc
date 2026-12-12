@@ -13,10 +13,15 @@ test('SafeMarkdown blocks javascript:, data:, vbscript:, and file: URIs while pr
     path.join(frontendRoot, 'src/components/common/SafeMarkdown.jsx'),
     'utf8'
   );
+  const sanitizerSrc = fs.readFileSync(
+    path.join(frontendRoot, 'src/utils/markdownSanitizer.js'),
+    'utf8'
+  );
 
   // Validate policy rules directly and mirror the function semantics
-  assert.match(safeMdSrc, /new Set\(\['http:', 'https:', 'mailto:'\]\)/);
+  assert.match(safeMdSrc, /markdownSanitizer/);
   assert.match(safeMdSrc, /rel="noopener noreferrer"/);
+  assert.match(sanitizerSrc, /new Set\(\['http:', 'https:', 'mailto:'\]\)/);
 
   const SAFE_URL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
   const sanitizeMarkdownUrl = (rawUrl) => {

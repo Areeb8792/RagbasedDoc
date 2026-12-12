@@ -1,14 +1,11 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
 import { authService } from '../../services/authService';
-import { ThemeToggle } from '../../components/common/ThemeToggle';
-import { User, Lock, Globe, Loader2, ShieldCheck } from 'lucide-react';
+import { User, Lock } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export const StudentSettingsPage = () => {
   const { user, updateUser, logout } = useAuth();
-  const { theme, toggleTheme } = useTheme();
 
   const [profileForm, setProfileForm] = useState({
     first_name: user?.first_name || '',
@@ -33,7 +30,7 @@ export const StudentSettingsPage = () => {
       const data = await authService.updateProfile(profileForm);
       updateUser(data.user);
       toast.success('Profile updated successfully!');
-    } catch (err) {
+    } catch {
       toast.error('Failed to update profile.');
     } finally {
       setProfileLoading(false);

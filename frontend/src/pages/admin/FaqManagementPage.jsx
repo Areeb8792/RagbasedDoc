@@ -5,16 +5,14 @@ import {
   Plus,
   Edit2,
   Trash2,
-  X,
-  Search,
-  Zap
+  X
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export const FaqManagementPage = () => {
   const [faqs, setFaqs] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
+  const [search] = useState('');
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -28,6 +26,7 @@ export const FaqManagementPage = () => {
   const [saving, setSaving] = useState(false);
 
   const fetchFaqs = useCallback(async () => {
+    await Promise.resolve();
     setLoading(true);
     try {
       const data = await adminService.getFaqs();
@@ -40,7 +39,7 @@ export const FaqManagementPage = () => {
   }, []);
 
   useEffect(() => {
-    fetchFaqs();
+    void Promise.resolve().then(() => fetchFaqs());
   }, [fetchFaqs]);
 
   const handleOpenCreate = () => {
@@ -73,7 +72,7 @@ export const FaqManagementPage = () => {
       }
       setModalOpen(false);
       fetchFaqs();
-    } catch (err) {
+    } catch {
       toast.error('Failed to save FAQ.');
     } finally {
       setSaving(false);
@@ -86,7 +85,7 @@ export const FaqManagementPage = () => {
       await adminService.deleteFaq(faqId);
       toast.success('FAQ removed.');
       fetchFaqs();
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete FAQ.');
     }
   };

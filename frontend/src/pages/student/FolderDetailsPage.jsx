@@ -16,11 +16,7 @@ import {
   RefreshCw,
   MessageSquare,
   Sparkles,
-  ChevronRight,
-  MoreVertical,
   Edit2,
-  Clock,
-  Layers,
   CheckCircle2,
   AlertCircle,
   FolderInput,
@@ -73,6 +69,7 @@ export const FolderDetailsPage = () => {
 
   const loadFolderAndDocuments = useCallback(async () => {
     try {
+      await Promise.resolve();
       setLoading(true);
       const [collsData, docsData] = await Promise.all([
         documentIntelligenceService.getCollections(),
@@ -105,7 +102,7 @@ export const FolderDetailsPage = () => {
   }, [folderId, navigate]);
 
   useEffect(() => {
-    loadFolderAndDocuments();
+    void Promise.resolve().then(() => loadFolderAndDocuments());
   }, [loadFolderAndDocuments]);
 
   useEffect(() => {
@@ -200,7 +197,7 @@ export const FolderDetailsPage = () => {
       setFolder(updated);
       setIsEditFolderOpen(false);
       toast.success('Folder updated successfully.');
-    } catch (err) {
+    } catch {
       toast.error('Failed to update folder.');
     }
   };
@@ -214,7 +211,7 @@ export const FolderDetailsPage = () => {
         deleteDocs ? 'Folder and all documents deleted.' : 'Folder deleted. Documents moved to Unorganized.'
       );
       navigate('/student/dashboard');
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete folder.');
     }
   };
@@ -230,7 +227,7 @@ export const FolderDetailsPage = () => {
       setMoveDoc(null);
       setTargetFolderId('');
       loadFolderAndDocuments();
-    } catch (err) {
+    } catch {
       toast.error('Failed to move document.');
     }
   };
@@ -243,7 +240,7 @@ export const FolderDetailsPage = () => {
       toast.success('Document deleted successfully.');
       setDeleteDoc(null);
       setDocuments((prev) => prev.filter((d) => d.id !== deleteDoc.id));
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete document.');
     }
   };
@@ -255,7 +252,7 @@ export const FolderDetailsPage = () => {
       await documentIntelligenceService.reprocessPersonalDocument(docId);
       toast.success('Document reprocessed successfully!', { id: `rep-${docId}` });
       loadFolderAndDocuments();
-    } catch (err) {
+    } catch {
       toast.error('Reprocessing failed.', { id: `rep-${docId}` });
     }
   };
@@ -267,7 +264,7 @@ export const FolderDetailsPage = () => {
     try {
       const preview = await documentIntelligenceService.getDocumentPreview(doc.id);
       setPreviewData(preview);
-    } catch (err) {
+    } catch {
       toast.error('Failed to load document preview.');
     } finally {
       setPreviewLoading(false);
@@ -563,7 +560,6 @@ export const FolderDetailsPage = () => {
             {filteredDocuments.map((doc) => {
               const isIndexed = doc.document_status === 'indexed';
               const isFailed = doc.document_status === 'failed' || doc.document_status === 'ocr_required';
-              const isProcessing = !isIndexed && !isFailed;
 
               return (
                 <div
