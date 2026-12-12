@@ -9,6 +9,7 @@ from datetime import timedelta
 from django.utils import timezone
 from django.test import TestCase, override_settings
 from django.core import mail
+from django.core.cache import cache
 from django.conf import settings
 from rest_framework.test import APIClient
 from rest_framework import status
@@ -34,6 +35,7 @@ from accounts.services.otp_service import (
 )
 class EmailVerificationTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
         mail.outbox.clear()
 

@@ -1,15 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { adminService } from '../../services/adminService';
 import {
-  MessageSquareWarning,
   ThumbsUp,
   ThumbsDown,
-  AlertTriangle,
   CheckCircle2,
   X,
-  Loader2,
-  Calendar,
-  Zap
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -21,21 +16,22 @@ export const FeedbackManagementPage = () => {
   const [updateStatus, setUpdateStatus] = useState('resolved');
   const [saving, setSaving] = useState(false);
 
-  const fetchFeedback = async () => {
+  const fetchFeedback = useCallback(async () => {
+    await Promise.resolve();
     setLoading(true);
     try {
       const data = await adminService.getFeedbackList();
       setFeedbacks(data.results || data || []);
-    } catch (err) {
+    } catch {
       toast.error('Failed to load feedback entries.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchFeedback();
-  }, []);
+    void Promise.resolve().then(() => fetchFeedback());
+  }, [fetchFeedback]);
 
   const handleOpenReview = (fb) => {
     setSelectedFeedback(fb);
@@ -55,7 +51,7 @@ export const FeedbackManagementPage = () => {
       toast.success('Feedback status updated.');
       setSelectedFeedback(null);
       fetchFeedback();
-    } catch (err) {
+    } catch {
       toast.error('Failed to update feedback.');
     } finally {
       setSaving(false);

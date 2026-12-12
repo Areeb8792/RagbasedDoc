@@ -79,14 +79,14 @@ USE_SSM=false
 if [[ "$TRANSPORT" == "ssm" ]]; then
     USE_SSM=true
 elif [[ "$TRANSPORT" == "auto" && -x "$AWS_BIN" ]] && command -v session-manager-plugin >/dev/null 2>&1; then
-    if [[ "$( "$AWS_BIN" ssm describe-instance-information --region "$REGION" --filters "Key=InstanceIds,Values=$INSTANCE_ID" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true )" == "Online" ]]; then
+    if [[ "$( "$AWS_BIN" ssm describe-instance-information --region "$REGION" --cli-connect-timeout 2 --cli-read-timeout 10 --filters "Key=InstanceIds,Values=$INSTANCE_ID" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true )" == "Online" ]]; then
         USE_SSM=true
     fi
 fi
 
 if [[ "$USE_SSM" == true ]]; then
     HOST="ubuntu@$INSTANCE_ID"
-    SSH_OPTS=(-F /dev/null -o StrictHostKeyChecking=accept-new -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15 -o "ProxyCommand=$AWS_BIN ssm start-session --region $REGION --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p")
+    SSH_OPTS=(-F /dev/null -o StrictHostKeyChecking=accept-new -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=35 -o "ProxyCommand=$AWS_BIN ssm start-session --region $REGION --cli-connect-timeout 2 --cli-read-timeout 10 --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p")
     ACTIVE_TRANSPORT="ssm"
 else
     HOST="ubuntu@13.215.85.186"
@@ -138,7 +138,7 @@ if [[ "$MODE" == "rollback" ]]; then
         ROLLBACK_REV=$(ssh "${SSH_OPTS[@]}" "$HOST" "
             for d in \$(ls -1dt /opt/morpheus/releases/*); do
                 r=\$(basename \"\$d\")
-                if [[ \"\$r\" != \"$active_rev\" && -f \"\$d/STAGED\" ]]; then
+                if [[ \"\$r\" != \"$active_rev\" && -f \"\$d/STAGED\" && -f \"\$d/backend/accounts/migrations/0004_exclusive_admin_mfa_and_sessions.py\" && -f \"\$d/backend/accounts/throttles.py\" && -f \"\$d/backend/config/rls.py\" ]]; then
                     echo \"\$r\"
                     break
                 fi
@@ -187,24 +187,36 @@ fi
 
 if [[ "$DO_MIGRATE" == true ]]; then
     echo "Applying migrations via staged release $new_rev ..."
-    ssh "${SSH_OPTS[@]}" "$HOST" "
+    ssh "${SSH_OPTS[@]}" "$HOST" "sudo bash -c '
+        set -euo pipefail
+        rel=/opt/morpheus/releases/$new_rev
+        cd \"\$rel/backend\"
+        set -a
+        . /etc/morpheus/runtime.env
+        [[ -f /etc/morpheus/migration.env ]] && . /etc/morpheus/migration.env
+        set +a
+        MIG_DB=\"\${MIGRATION_DATABASE_URL:-}\"
+        if [[ -n \"\$MIG_DB\" ]]; then
+            env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\${DJANGO_SETTINGS_MODULE:-settings_ec2}\" DEBUG=False \
+                DATABASE_URL=\"\$MIG_DB\" HF_HOME=\"\${HF_HOME:-/var/lib/morpheus/models}\" HF_HUB_OFFLINE=1 \
+                MEDIA_ROOT=\"\${MEDIA_ROOT:-/var/lib/morpheus/media}\" PYTHONDONTWRITEBYTECODE=1 \
+                \"\$rel/venv/bin/python\" manage.py migrate --noinput
+        else
+            sudo -u morpheus -- env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\${DJANGO_SETTINGS_MODULE:-settings_ec2}\" DEBUG=False \
+                HF_HOME=\"\${HF_HOME:-/var/lib/morpheus/models}\" HF_HUB_OFFLINE=1 MEDIA_ROOT=\"\${MEDIA_ROOT:-/var/lib/morpheus/media}\" \
+                \"\$rel/venv/bin/python\" manage.py migrate --noinput
+        fi
+    '"
+else
+    if ! ssh "${SSH_OPTS[@]}" "$HOST" "sudo bash -c '
         set -euo pipefail
         rel=/opt/morpheus/releases/$new_rev
         cd \"\$rel/backend\"
         set -a; . /etc/morpheus/runtime.env; set +a
-        sudo -u morpheus -- env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\$DJANGO_SETTINGS_MODULE\" DEBUG=False \
-            HF_HOME=\"\$HF_HOME\" HF_HUB_OFFLINE=1 MEDIA_ROOT=\"\$MEDIA_ROOT\" \
-            \"\$rel/venv/bin/python\" manage.py migrate --noinput
-    "
-else
-    if ! ssh "${SSH_OPTS[@]}" "$HOST" "
-        rel=/opt/morpheus/releases/$new_rev
-        cd \"\$rel/backend\"
-        set -a; . /etc/morpheus/runtime.env; set +a
-        sudo -u morpheus -- env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\$DJANGO_SETTINGS_MODULE\" DEBUG=False \
-            HF_HOME=\"\$HF_HOME\" HF_HUB_OFFLINE=1 MEDIA_ROOT=\"\$MEDIA_ROOT\" \
+        sudo -u morpheus -- env HOME=/var/lib/morpheus DJANGO_SETTINGS_MODULE=\"\${DJANGO_SETTINGS_MODULE:-settings_ec2}\" DEBUG=False \
+            HF_HOME=\"\${HF_HOME:-/var/lib/morpheus/models}\" HF_HUB_OFFLINE=1 MEDIA_ROOT=\"\${MEDIA_ROOT:-/var/lib/morpheus/media}\" \
             \"\$rel/venv/bin/python\" manage.py migrate --check
-    "; then
+    '"; then
         echo "Pending migrations detected in $new_rev. Inspect migrate --plan, back up Neon, and re-run with --migrate." >&2
         exit 1
     fi

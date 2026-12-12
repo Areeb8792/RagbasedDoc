@@ -9,6 +9,7 @@ class AdminAuditLogListView(generics.ListAPIView):
     queryset = AuditLog.objects.all().order_by('-timestamp')
     serializer_class = AuditLogSerializer
     permission_classes = [IsAdminRole]
+    throttle_scope = 'admin_heavy'
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_fields = ['action', 'target_type']
     search_fields = ['actor_email', 'action', 'target_type', 'target_id']

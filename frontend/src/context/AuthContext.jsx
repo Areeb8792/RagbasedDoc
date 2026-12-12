@@ -5,23 +5,27 @@ const AuthContext = createContext();
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(() => {
-    const saved = localStorage.getItem('user');
-    return saved ? JSON.parse(saved) : null;
+    try {
+      const saved = localStorage.getItem('user');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
   });
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const initAuth = async () => {
-      const token = localStorage.getItem('access_token');
-      if (token) {
-        try {
-          const profile = await authService.getProfile();
-          setUser(profile);
-        } catch (err) {
-          console.error("Failed to fetch fresh user profile:", err);
-        }
+      await authService.ensureCsrf();
+      try {
+        const profile = await authService.getProfile();
+        setUser(profile);
+      } catch {
+        localStorage.removeItem('user');
+        setUser(null);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     };
 
     initAuth();
@@ -29,48 +33,60 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (username, password) => {
     const data = await authService.login(username, password);
-    setUser(data.user);
-    return data;
-  };
-
-  const register = async (userData) => {
-    const data = await authService.register(userData);
-    return data;
-  };
-
-  const verifyEmail = async (challengeData) => {
-    const data = await authService.verifyEmail(challengeData);
-    if (data.user) {
+    if (!data?.mfa_required && data?.user) {
       setUser(data.user);
     }
     return data;
   };
 
-  const logout = () => {
-    authService.logout();
+  const verifyAdminLoginOtp = async (challengeData) => {
+    const data = await authService.verifyAdminLoginOtp(challengeData);
+    if (data?.user) {
+      setUser(data.user);
+    }
+    return data;
+  };
+
+  const register = async (userData) => {
+    return authService.register(userData);
+  };
+
+  const verifyEmail = async (challengeData) => {
+    const data = await authService.verifyEmail(challengeData);
+    if (data?.user) {
+      setUser(data.user);
+    }
+    return data;
+  };
+
+  const logout = async () => {
+    await authService.logout();
     setUser(null);
   };
 
   const updateUser = (updatedData) => {
-    setUser(prev => ({ ...prev, ...updatedData }));
+    setUser((prev) => ({ ...prev, ...updatedData }));
   };
 
-  const isAdmin = user && (user.role === 'admin' || user.role === 'superadmin' || user.is_staff);
-  const isStudent = user && user.role === 'student';
+  const isAdmin = Boolean(user && (user.role === 'admin' || user.role === 'superadmin'));
+  const isStudent = Boolean(user && user.role === 'student');
 
   return (
-    <AuthContext.Provider value={{
-      user,
-      loading,
-      login,
-      register,
-      verifyEmail,
-      logout,
-      updateUser,
-      isAdmin,
-      isStudent,
-      isAuthenticated: !!user,
-    }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        loading,
+        login,
+        verifyAdminLoginOtp,
+        register,
+        verifyEmail,
+        logout,
+        updateUser,
+        isAdmin,
+        isStudent,
+        isAuthenticated: !!user,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

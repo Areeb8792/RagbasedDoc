@@ -4,7 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { authService } from '../../services/authService';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
 import { AmbientBackground } from '../../components/common/AmbientBackground';
-import { ShieldCheck, Loader2, ArrowRight, RefreshCw, Mail, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Loader2, ArrowRight, RefreshCw, Mail, AlertCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export const VerifyEmailPage = () => {

@@ -1,57 +1,63 @@
 import os
+import secrets
 from pathlib import Path
-from django.core.management.base import BaseCommand
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
 from django.core.files.base import ContentFile
+from django.utils import timezone
 from accounts.models import User
 from documents.models import Document
 from documents.services.ingestion import DocumentIngestionPipeline
 from faqs.models import FAQ
 
+
 class Command(BaseCommand):
-    help = 'Seeds initial synthetic demonstration institutional documents, FAQs, and accounts.'
+    help = 'DEVELOPMENT-ONLY: Seeds synthetic demonstration institutional documents, FAQs, and test student account.'
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--allow-dev-seed',
+            action='store_true',
+            help='Explicit confirmation required to seed synthetic demonstration data when DEBUG=True.',
+        )
 
     def handle(self, *args, **options):
-        self.stdout.write(self.style.NOTICE("Initializing G38 Demonstration Seed Data..."))
+        if not settings.DEBUG:
+            raise CommandError('seed_demo_data is strictly disabled when DEBUG=False (production).')
+        if not options['allow_dev_seed']:
+            raise CommandError('Pass --allow-dev-seed in DEBUG development environments to run demonstration seeding.')
 
-        # 1. Create Demo Administrator
-        admin_user, created_admin = User.objects.get_or_create(
-            username='admin',
-            defaults={
-                'email': 'admin@college.edu',
-                'first_name': 'Institutional',
-                'last_name': 'Administrator',
-                'role': 'admin',
-                'is_staff': True,
-                'is_superuser': True,
-                'department': 'Academic Affairs'
-            }
-        )
-        if created_admin:
-            admin_user.set_password('AdminPass123!')
-            admin_user.save()
-            self.stdout.write(self.style.SUCCESS("Created demo admin: admin@college.edu / AdminPass123!"))
-        else:
-            self.stdout.write("Admin user already exists.")
+        self.stdout.write(self.style.NOTICE("Initializing G38 Development-Only Demonstration Seed Data..."))
 
-        # 2. Create Demo Student
+        canonical_username = getattr(settings, 'CANONICAL_ADMIN_USERNAME', 'admin')
+        admin_user = User.objects.filter(username=canonical_username).first()
+        if not admin_user:
+            raise CommandError(
+                "Canonical administrator does not exist yet. Run `python manage.py ensure_canonical_admin --set-password` first."
+            )
+
+        # Create development-only synthetic student without hardcoded credentials
         student_user, created_student = User.objects.get_or_create(
-            username='student',
+            username='student_dev',
             defaults={
-                'email': 'student@college.edu',
-                'first_name': 'Aman',
-                'last_name': 'Sharma',
+                'email': 'student.dev@morpheus.local',
+                'first_name': 'Dev',
+                'last_name': 'Student',
                 'role': 'student',
-                'student_id': 'STU2025-0489',
+                'is_email_verified': True,
+                'email_verified_at': timezone.now(),
+                'student_id': 'DEV-0001',
                 'department': 'Computer Science & Engineering',
                 'interests': ['Academics', 'Examinations', 'Scholarships']
             }
         )
         if created_student:
-            student_user.set_password('StudentPass123!')
+            dev_password = os.getenv('DEV_SEED_STUDENT_PASSWORD') or secrets.token_urlsafe(16)
+            student_user.set_password(dev_password)
             student_user.save()
-            self.stdout.write(self.style.SUCCESS("Created demo student: student@college.edu / StudentPass123!"))
+            self.stdout.write(self.style.SUCCESS("Created development-only student 'student_dev' with randomized/env credential."))
         else:
-            self.stdout.write("Student user already exists.")
+            self.stdout.write("Development student 'student_dev' already exists.")
 
         # 3. Create Sample Institutional Documents (Explicitly labeled as Synthetic Demonstration Data)
         demo_docs = [

@@ -92,13 +92,12 @@ class Command(BaseCommand):
         dest_filename = f"morpheus_postgres_backup_{timestamp}.dump"
         dest_path = os.path.join(output_dir, dest_filename)
 
-        # Connection URL
-        conn_url = f"postgresql://{user}:{password}@{host}:{port}/{db_name}" if password else f"postgresql://{user}@{host}:{port}/{db_name}"
+        # Redacted connection string (never log or print plaintext DB passwords)
+        safe_url = f"postgresql://{user}:***@{host}:{port}/{db_name}"
 
         self.stdout.write(f"Target Postgres Host: {host}:{port}, Database: {db_name}")
         self.stdout.write(f"Destination Archive: {dest_path}")
 
-        # Check if pg_dump is available on system
         pg_dump_bin = shutil.which("pg_dump")
         if pg_dump_bin:
             env = os.environ.copy()
@@ -116,29 +115,33 @@ class Command(BaseCommand):
                 "-d", db_name,
                 "-f", dest_path
             ]
-            self.stdout.write(f"Running pg_dump command...")
+            self.stdout.write("Running pg_dump command...")
             try:
-                res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+                subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+                try:
+                    os.chmod(dest_path, 0o600)
+                except OSError:
+                    pass
                 size_mb = round(os.path.getsize(dest_path) / (1024 * 1024), 2)
                 self.stdout.write(self.style.SUCCESS(f"PostgreSQL Backup SUCCESSFUL: {dest_path} ({size_mb} MB)"))
             except Exception as e:
-                self.stdout.write(self.style.ERROR(f"pg_dump execution failed: {e}"))
+                self.stdout.write(self.style.ERROR(f"pg_dump execution failed: {type(e).__name__}"))
         else:
-            self.stdout.write(self.style.WARNING("pg_dump binary not found in system PATH. Render/CLI command to run:"))
-            self.stdout.write(self.style.NOTICE(f"  pg_dump -Fc -v --no-owner --no-acl -d \"{conn_url}\" -f \"{dest_path}\""))
+            self.stdout.write(self.style.WARNING("pg_dump binary not found in system PATH. CLI template (supply password via PGPASSWORD env var):"))
+            self.stdout.write(self.style.NOTICE(f"  PGPASSWORD='<DB_PASSWORD>' pg_dump -Fc -v --no-owner --no-acl -d \"{safe_url}\" -f \"{dest_path}\""))
 
-        self._print_postgres_restore_commands(conn_url, dest_path)
+        self._print_postgres_restore_commands(safe_url, dest_path)
 
-    def _print_postgres_restore_commands(self, conn_url, dump_path):
+    def _print_postgres_restore_commands(self, safe_url, dump_path):
         self.stdout.write("\n" + self.style.MIGRATE_HEADING("=== PostgreSQL Recovery / Restore Commands ==="))
-        self.stdout.write("1. Restore command (clean & overwrite existing tables):")
-        self.stdout.write(self.style.NOTICE(f"  pg_restore --clean --if-exists --no-owner --no-acl -d \"{conn_url}\" \"{dump_path}\""))
-        self.stdout.write("\n2. Restore via Render Dashboard:")
-        self.stdout.write("  On Render Postgres -> Backups tab -> Click 'Restore' to a specific point in time or upload archive.")
+        self.stdout.write("1. Restore command (supply password securely via PGPASSWORD env var or .pgpass):")
+        self.stdout.write(self.style.NOTICE(f"  PGPASSWORD='<DB_PASSWORD>' pg_restore --clean --if-exists --no-owner --no-acl -d \"{safe_url}\" \"{dump_path}\""))
+        self.stdout.write("\n2. Neon / Managed Postgres Recovery:")
+        self.stdout.write("  Restore using an instant Neon branch snapshot or decrypted archive via authenticated SSM session.")
 
     def _print_recovery_instructions(self, engine, db_conf):
         self.stdout.write(f"Recovery instructions for {engine}:")
         if 'postgresql' in engine:
-            self._print_postgres_restore_commands("postgresql://user:pass@host:5432/dbname", "backup.dump")
+            self._print_postgres_restore_commands("postgresql://<USER>:***@<HOST>:5432/<DBNAME>", "backup.dump")
         else:
-            self.stdout.write("SQLite: Replace db.sqlite3 with your desired backup file.")
+            self.stdout.write("SQLite: Replace db.sqlite3 with your verified backup file and set mode 0600.")

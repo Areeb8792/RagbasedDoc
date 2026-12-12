@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import ReactMarkdown from 'react-markdown';
+import SafeMarkdown from '../../components/common/SafeMarkdown';
 import { chatService } from '../../services/chatService';
-import { Bookmark, Search, Trash2, ArrowRight, FileCheck2, Calendar, Zap } from 'lucide-react';
+import { Bookmark, Search, Trash2, ArrowRight, FileCheck2, Zap } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export const SavedAnswersPage = () => {
@@ -15,7 +15,7 @@ export const SavedAnswersPage = () => {
       try {
         const data = await chatService.getSavedAnswers();
         setSavedAnswers(data.results || data || []);
-      } catch (err) {
+      } catch {
         toast.error('Failed to load saved answers.');
       } finally {
         setLoading(false);
@@ -29,7 +29,7 @@ export const SavedAnswersPage = () => {
       await chatService.removeSavedAnswer(messageId);
       setSavedAnswers((prev) => prev.filter((s) => s.message?.id !== messageId));
       toast.success('Bookmark removed.');
-    } catch (err) {
+    } catch {
       toast.error('Failed to remove bookmark.');
     }
   };
@@ -118,7 +118,7 @@ export const SavedAnswersPage = () => {
               </div>
 
               <div className="prose prose-sm prose-invert max-w-none text-xs sm:text-sm text-[#FBF8F5] leading-relaxed">
-                <ReactMarkdown>{item.message?.content || item.answer}</ReactMarkdown>
+                <SafeMarkdown>{item.message?.content || item.answer}</SafeMarkdown>
               </div>
 
               {item.citations && item.citations.length > 0 && (

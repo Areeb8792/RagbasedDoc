@@ -1,7 +1,9 @@
 import hashlib
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from django.conf import settings
 from .models import Document, DocumentChunk, KnowledgeCollection
+from .services.validators import sanitize_upload_filename, validate_uploaded_document_file
 
 class KnowledgeCollectionSerializer(serializers.ModelSerializer):
     documents_count = serializers.SerializerMethodField()
@@ -93,21 +95,17 @@ class DocumentUploadSerializer(serializers.ModelSerializer):
         )
 
     def validate_file(self, value):
-        max_size = getattr(settings, 'MAX_UPLOAD_SIZE', 25 * 1024 * 1024)
-        if value.size > max_size:
-            raise serializers.ValidationError(f"File size exceeds maximum allowed size ({max_size // (1024*1024)}MB).")
-
-        allowed_exts = getattr(settings, 'ALLOWED_UPLOAD_EXTENSIONS', ['.pdf', '.docx', '.pptx', '.txt', '.md', '.doc', '.ppt'])
-        filename = value.name.lower()
-        if not any(filename.endswith(ext) for ext in allowed_exts):
-            raise serializers.ValidationError(f"Unsupported file type. Allowed: {', '.join(allowed_exts)}")
-
+        try:
+            validate_uploaded_document_file(value)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages[0] if exc.messages else str(exc))
         return value
 
     def create(self, validated_data):
         file_obj = validated_data['stored_file']
         user = self.context['request'].user
         collection_id = validated_data.pop('collection_id', None)
+        safe_name, file_ext = sanitize_upload_filename(file_obj.name)
 
         collection = None
         if collection_id:
@@ -124,16 +122,15 @@ class DocumentUploadSerializer(serializers.ModelSerializer):
 
         title = validated_data.get('title')
         if not title:
-            title = file_obj.name.rsplit('.', 1)[0].replace('_', ' ').replace('-', ' ').title()
+            title = safe_name.rsplit('.', 1)[0].replace('_', ' ').replace('-', ' ').title()
 
-        file_ext = file_obj.name.rsplit('.', 1)[-1].lower() if '.' in file_obj.name else 'pdf'
         is_personal = validated_data.get('is_personal', True)
 
         doc = Document.objects.create(
-            title=title,
-            original_filename=file_obj.name,
+            title=title[:255],
+            original_filename=safe_name,
             stored_file=file_obj,
-            file_type=file_ext,
+            file_type=file_ext or 'pdf',
             is_personal=is_personal,
             collection=collection,
             description=validated_data.get('description', ''),

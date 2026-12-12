@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { documentIntelligenceService } from '../../services/documentIntelligenceService';
 import {
@@ -16,11 +16,7 @@ import {
   RefreshCw,
   MessageSquare,
   Sparkles,
-  ChevronRight,
-  MoreVertical,
   Edit2,
-  Clock,
-  Layers,
   CheckCircle2,
   AlertCircle,
   FolderInput,
@@ -71,10 +67,9 @@ export const FolderDetailsPage = () => {
     { label: 'Purple', value: '#8B5CF6' },
   ];
 
-  const iconOptions = ['folder', 'book', 'code', 'file-text', 'layers', 'database'];
-
-  const loadFolderAndDocuments = async () => {
+  const loadFolderAndDocuments = useCallback(async () => {
     try {
+      await Promise.resolve();
       setLoading(true);
       const [collsData, docsData] = await Promise.all([
         documentIntelligenceService.getCollections(),
@@ -104,16 +99,36 @@ export const FolderDetailsPage = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [folderId, navigate]);
 
   useEffect(() => {
-    loadFolderAndDocuments();
-  }, [folderId]);
+    void Promise.resolve().then(() => loadFolderAndDocuments());
+  }, [loadFolderAndDocuments]);
+
+  useEffect(() => {
+    const activeStatuses = new Set(['uploaded', 'pending', 'extracting', 'chunking', 'generating_embeddings', 'indexing']);
+    if (!documents.some((doc) => activeStatuses.has(doc.document_status))) {
+      return undefined;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const docsData = await documentIntelligenceService.getPersonalDocuments({ collection_id: folderId });
+        setDocuments(docsData.results || docsData || []);
+      } catch {
+        // Silent background poll retry
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [documents, folderId]);
 
   // Handle Multi-file Upload
   const handleFilesUpload = async (filesList) => {
     if (!filesList || filesList.length === 0) return;
     const files = Array.from(filesList);
+    if (files.length > 5) {
+      toast.error('Maximum 5 files may be uploaded per request.');
+      return;
+    }
 
     setUploading(true);
     setUploadProgress(10);
@@ -136,14 +151,14 @@ export const FolderDetailsPage = () => {
         }
       );
       setUploadProgress(100);
-      toast.success(`Successfully uploaded and indexed ${response.uploaded_count || files.length} document(s)!`);
+      toast.success(`Uploaded ${response.uploaded_count || files.length} document(s) for indexing.`);
       if (response.errors && response.errors.length > 0) {
         response.errors.forEach((err) => toast.error(err));
       }
       loadFolderAndDocuments();
     } catch (err) {
       console.error('Upload error:', err);
-      toast.error(err.response?.data?.error || 'Failed to upload files. Please retry.');
+      toast.error(err.response?.data?.error?.message || err.response?.data?.error || 'Failed to upload files. Please retry.');
     } finally {
       setUploading(false);
       setUploadProgress(0);
@@ -182,7 +197,7 @@ export const FolderDetailsPage = () => {
       setFolder(updated);
       setIsEditFolderOpen(false);
       toast.success('Folder updated successfully.');
-    } catch (err) {
+    } catch {
       toast.error('Failed to update folder.');
     }
   };
@@ -196,7 +211,7 @@ export const FolderDetailsPage = () => {
         deleteDocs ? 'Folder and all documents deleted.' : 'Folder deleted. Documents moved to Unorganized.'
       );
       navigate('/student/dashboard');
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete folder.');
     }
   };
@@ -212,7 +227,7 @@ export const FolderDetailsPage = () => {
       setMoveDoc(null);
       setTargetFolderId('');
       loadFolderAndDocuments();
-    } catch (err) {
+    } catch {
       toast.error('Failed to move document.');
     }
   };
@@ -225,7 +240,7 @@ export const FolderDetailsPage = () => {
       toast.success('Document deleted successfully.');
       setDeleteDoc(null);
       setDocuments((prev) => prev.filter((d) => d.id !== deleteDoc.id));
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete document.');
     }
   };
@@ -237,7 +252,7 @@ export const FolderDetailsPage = () => {
       await documentIntelligenceService.reprocessPersonalDocument(docId);
       toast.success('Document reprocessed successfully!', { id: `rep-${docId}` });
       loadFolderAndDocuments();
-    } catch (err) {
+    } catch {
       toast.error('Reprocessing failed.', { id: `rep-${docId}` });
     }
   };
@@ -249,7 +264,7 @@ export const FolderDetailsPage = () => {
     try {
       const preview = await documentIntelligenceService.getDocumentPreview(doc.id);
       setPreviewData(preview);
-    } catch (err) {
+    } catch {
       toast.error('Failed to load document preview.');
     } finally {
       setPreviewLoading(false);
@@ -544,8 +559,7 @@ export const FolderDetailsPage = () => {
           <div className="divide-y divide-[#E7DAD1]/10 bg-[#231711]/70 backdrop-blur-xl border border-[#E7DAD1]/10 rounded-2xl overflow-hidden shadow-md">
             {filteredDocuments.map((doc) => {
               const isIndexed = doc.document_status === 'indexed';
-              const isFailed = doc.document_status === 'failed';
-              const isProcessing = !isIndexed && !isFailed;
+              const isFailed = doc.document_status === 'failed' || doc.document_status === 'ocr_required';
 
               return (
                 <div

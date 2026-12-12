@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { adminService } from '../../services/adminService';
-import { ShieldCheck, Search, Filter, Calendar } from 'lucide-react';
+import { Search } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export const AuditLogsPage = () => {
@@ -18,7 +18,7 @@ export const AuditLogsPage = () => {
         if (actionFilter) params.action = actionFilter;
         const data = await adminService.getAuditLogs(params);
         setLogs(data.results || data || []);
-      } catch (err) {
+      } catch {
         toast.error('Failed to load audit logs.');
       } finally {
         setLoading(false);

@@ -107,5 +107,8 @@ user_prompt_morpheus.txt
 backups/
 backend/backups/
 releases/
+deploy/aws/releases/
+security_audit/
+*.enc
 application.env*
 

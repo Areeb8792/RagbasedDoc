@@ -6,6 +6,12 @@ class FeedbackCreateSerializer(serializers.ModelSerializer):
         model = Feedback
         fields = ('id', 'message', 'rating', 'issue_type', 'comment')
 
+    def validate_message(self, value):
+        request = self.context.get('request')
+        if request and request.user and value.conversation.user != request.user:
+            raise serializers.ValidationError("You cannot submit feedback for another user's message.")
+        return value
+
 class FeedbackDetailSerializer(serializers.ModelSerializer):
     user_email = serializers.CharField(source='user.email', read_only=True)
     message_content = serializers.CharField(source='message.content', read_only=True)

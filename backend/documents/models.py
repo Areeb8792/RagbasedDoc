@@ -2,14 +2,17 @@ import uuid
 from django.db import models
 from django.conf import settings
 
+from .services.validators import secure_document_upload_path
+
+
 def get_embedding_field():
     if settings.DATABASES['default']['ENGINE'] == 'django.db.backends.postgresql':
         try:
             from pgvector.django import VectorField
             return VectorField(dimensions=settings.EMBEDDING_DIMENSION, null=True, blank=True)
         except Exception:
-            return models.JSONField(default=list, blank=True)
-    return models.JSONField(default=list, blank=True)
+            return models.JSONField(default=list, null=True, blank=True)
+    return models.JSONField(default=list, null=True, blank=True)
 
 
 class KnowledgeCollection(models.Model):
@@ -77,7 +80,7 @@ class Document(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     title = models.CharField(max_length=255, db_index=True)
     original_filename = models.CharField(max_length=255)
-    stored_file = models.FileField(upload_to='documents/%Y/%m/')
+    stored_file = models.FileField(upload_to=secure_document_upload_path)
     file_type = models.CharField(max_length=30, default='pdf', db_index=True)
     is_personal = models.BooleanField(default=False, db_index=True)
     collection = models.ForeignKey(

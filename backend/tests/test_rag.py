@@ -1,3 +1,5 @@
+from unittest.mock import patch
+from django.core.cache import cache
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -8,15 +10,18 @@ from analytics.models import KnowledgeGap
 
 class RAGPipelineTests(APITestCase):
     def setUp(self):
+        cache.clear()
         self.student = User.objects.create_user(
             username='ragstudent',
             email='ragstudent@college.edu',
-            password='Password123!'
+            password='Password123!',
+            is_email_verified=True,
         )
         self.other_student = User.objects.create_user(
             username='otherstudent',
             email='other@college.edu',
-            password='Password123!'
+            password='Password123!',
+            is_email_verified=True,
         )
 
         self.ask_url = reverse('chat-ask')
@@ -32,13 +37,14 @@ class RAGPipelineTests(APITestCase):
         )
         from rag.services.embeddings import embedding_service
         content = "Section 1.1: Every enrolled student must maintain at least 75% attendance in theory and practical courses."
+        vec = embedding_service.embed_text(content) or ([0.1] * 384)
         self.chunk1 = DocumentChunk.objects.create(
             document=self.doc,
             chunk_index=0,
             page_number=1,
             section_title="Minimum Attendance",
             content=content,
-            embedding=embedding_service.embed_text(content)
+            embedding=vec
         )
 
     def test_ask_question_returns_grounded_answer_and_citations(self):
@@ -61,14 +67,14 @@ class RAGPipelineTests(APITestCase):
     def test_unanswerable_question_records_knowledge_gap(self):
         self.client.force_authenticate(user=self.student)
 
-        # Query something completely absent
+        # Only explicit institutional-scope misses should be logged to institutional analytics
         unanswerable_query = "What is the policy for astronaut submarine parking tickets?"
         res = self.client.post(self.ask_url, {
-            'question': unanswerable_query
+            'question': unanswerable_query,
+            'scope': 'institutional',
         }, format='json')
 
         self.assertEqual(res.status_code, status.HTTP_200_OK)
-        # Should flag insufficient evidence and create/increment knowledge gap
         self.assertTrue(res.data['message']['insufficient_evidence'])
         self.assertTrue(KnowledgeGap.objects.filter(query_text=unanswerable_query).exists())
 

@@ -55,10 +55,11 @@ ensure_compatible_node_in_path() {
 mv "$tmp/src/backend" "$tmp/bundle/backend"
 mkdir "$tmp/bundle/frontend"
 mv "$tmp/src/frontend/dist" "$tmp/bundle/frontend/dist"
-cp "$kit"/{stage-on-host.sh,preflight.py,wsgi_ec2.py,settings_ec2.py,runtime.env,morpheus.service,nginx-site.conf,journald.conf} "$tmp/bundle/"
+cp "$kit"/{stage-on-host.sh,preflight.py,wsgi_ec2.py,settings_ec2.py,runtime.env,morpheus.service,morpheus-celery.service,morpheus-maintenance.service,morpheus-maintenance.timer,nginx-site.conf,nginx-ratelimit.conf,journald.conf} "$tmp/bundle/"
 rev=$(tar -C "$tmp/bundle" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | sha256sum | cut -c1-40)
 printf '%s\n' "$rev" > "$tmp/bundle/REVISION"
-echo "Working-tree release: $rev"
+git -C "$repo" rev-parse HEAD > "$tmp/bundle/GIT_COMMIT" 2>/dev/null || echo "unknown" > "$tmp/bundle/GIT_COMMIT"
+echo "Working-tree release: $rev (git=$(cat "$tmp/bundle/GIT_COMMIT"))"
 if [[ ${2:-} == --build-only ]]; then
     install -d -m 700 "$kit/releases"
     archive=$(mktemp "$kit/releases/.candidate.XXXXXXXX")
@@ -79,14 +80,14 @@ use_ssm=false
 if [[ "$transport" == "ssm" ]]; then
     use_ssm=true
 elif [[ "$transport" == "auto" && -x "$aws_bin" ]] && command -v session-manager-plugin >/dev/null 2>&1; then
-    if [[ "$( "$aws_bin" ssm describe-instance-information --region "$region" --filters "Key=InstanceIds,Values=$instance_id" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true )" == "Online" ]]; then
+    if [[ "$( "$aws_bin" ssm describe-instance-information --region "$region" --cli-connect-timeout 2 --cli-read-timeout 10 --filters "Key=InstanceIds,Values=$instance_id" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true )" == "Online" ]]; then
         use_ssm=true
     fi
 fi
 
 if [[ "$use_ssm" == true ]]; then
     host="ubuntu@$instance_id"
-    ssh_opts=(-F /dev/null -o StrictHostKeyChecking=accept-new -i "$ssh_key" -o BatchMode=yes -o ConnectTimeout=15 -o "ProxyCommand=$aws_bin ssm start-session --region $region --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p")
+    ssh_opts=(-F /dev/null -o StrictHostKeyChecking=accept-new -i "$ssh_key" -o BatchMode=yes -o ConnectTimeout=35 -o "ProxyCommand=$aws_bin ssm start-session --region $region --cli-connect-timeout 2 --cli-read-timeout 10 --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p")
 else
     host="ubuntu@13.215.85.186"
     ssh_opts=(-F /dev/null -o StrictHostKeyChecking=yes -4 -i "$ssh_key" -o BatchMode=yes -o ConnectTimeout=10)

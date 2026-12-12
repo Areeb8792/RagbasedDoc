@@ -3,8 +3,8 @@ set -Eeuo pipefail
 [[ $EUID == 0 && $(cat /sys/devices/virtual/dmi/id/board_asset_tag) == i-03790b9801357020b ]]
 [[ $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]]
 rev=$1
-if [[ $rev == cc90cbd0d2c034ed652ef422c56993166e560fb1 ]]; then
-    echo 'The reviewed revision lacks OTP and permits privileged public registration. Supply the corrected production revision.' >&2
+if [[ $rev == cc90cbd0d2c034ed652ef422c56993166e560fb1 || $rev == 055bd76481b53b412fe014cff2fb576e250d1cb7 ]]; then
+    echo 'Refusing activation of pre-hardening / vulnerable revision without mandatory MFA and RBAC controls.' >&2
     exit 1
 fi
 exec 9>/run/lock/morpheus-activate.lock
@@ -12,6 +12,17 @@ flock -n 9
 release=/opt/morpheus/releases/$rev
 current=/opt/morpheus/current
 [[ -f "$release/STAGED" ]] || { echo 'Stage and verify the candidate first.' >&2; exit 1; }
+for required_ctrl in \
+    "$release/backend/accounts/migrations/0004_exclusive_admin_mfa_and_sessions.py" \
+    "$release/backend/documents/migrations/0005_document_stored_file_and_chunk_nullability.py" \
+    "$release/backend/documents/migrations/0006_enable_postgresql_rls_policies.py" \
+    "$release/backend/accounts/throttles.py" \
+    "$release/backend/config/rls.py"; do
+    [[ -f "$required_ctrl" ]] || {
+        echo "Refusing rollback/activation of $rev: missing mandatory security control $(basename "$required_ctrl")." >&2
+        exit 1
+    }
+done
 cd "$release/backend"
 set -a
 . "$release/runtime.env"
@@ -31,6 +42,16 @@ link=/etc/nginx/sites-enabled/morpheus
 activate_files() {
     local rel=$1
     install -m 0644 "$rel/morpheus.service" /etc/systemd/system/morpheus.service
+    if [[ -f "$rel/morpheus-celery.service" ]]; then
+        install -m 0644 "$rel/morpheus-celery.service" /etc/systemd/system/morpheus-celery.service
+    fi
+    if [[ -f "$rel/morpheus-maintenance.service" && -f "$rel/morpheus-maintenance.timer" ]]; then
+        install -m 0644 "$rel/morpheus-maintenance.service" /etc/systemd/system/morpheus-maintenance.service
+        install -m 0644 "$rel/morpheus-maintenance.timer" /etc/systemd/system/morpheus-maintenance.timer
+    fi
+    if [[ -f "$rel/nginx-ratelimit.conf" ]]; then
+        install -m 0644 "$rel/nginx-ratelimit.conf" /etc/nginx/conf.d/morpheus_ratelimit.conf
+    fi
     install -m 0644 "$rel/runtime.env" /etc/morpheus/runtime.env
     install -d /etc/systemd/journald@morpheus.conf.d
     install -m 0644 "$rel/journald.conf" /etc/systemd/journald@morpheus.conf.d/limits.conf
@@ -38,6 +59,13 @@ activate_files() {
     mv -Tf /opt/morpheus/.next "$current"
     systemctl daemon-reload
     systemctl restart morpheus
+    if [[ -f /etc/systemd/system/morpheus-celery.service ]] && grep -q '^CELERY_BROKER_URL=' /etc/morpheus/application.env 2>/dev/null; then
+        systemctl enable morpheus-celery >/dev/null 2>&1 || true
+        systemctl restart morpheus-celery
+    fi
+    if [[ -f /etc/systemd/system/morpheus-maintenance.timer ]]; then
+        systemctl enable --now morpheus-maintenance.timer >/dev/null 2>&1 || true
+    fi
 }
 ready() {
     for attempt in {1..40}; do

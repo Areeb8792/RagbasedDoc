@@ -1,4 +1,4 @@
-import api from './api';
+import api, { getCookie } from './api';
 
 export const chatService = {
   async getConversations(archived = false) {
@@ -83,18 +83,41 @@ export const chatService = {
       };
     }
 
-    const token = localStorage.getItem('access_token');
     const baseUrl = api.defaults.baseURL || 'http://127.0.0.1:8000/api/v1';
 
-    const response = await fetch(`${baseUrl}/chat/ask/stream/`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(payload),
-      signal,
-    });
+    const performStreamFetch = () => {
+      const csrfToken = getCookie('csrftoken');
+      return fetch(`${baseUrl}/chat/ask/stream/`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Auth-Transport': 'cookie',
+          ...(csrfToken ? { 'X-CSRFToken': csrfToken } : {}),
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    };
+
+    let response = await performStreamFetch();
+    if (response.status === 401) {
+      const csrfToken = getCookie('csrftoken');
+      const refreshResp = await fetch(`${baseUrl}/auth/refresh/`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Auth-Transport': 'cookie',
+          ...(csrfToken ? { 'X-CSRFToken': csrfToken } : {}),
+        },
+        body: JSON.stringify({}),
+        signal,
+      });
+      if (refreshResp.ok) {
+        response = await performStreamFetch();
+      }
+    }
 
     if (!response.ok) {
       const errJson = await response.json().catch(() => ({}));
@@ -130,7 +153,7 @@ export const chatService = {
       try {
         const data = JSON.parse(buffer.trim().slice(6));
         if (onEvent) onEvent(data);
-      } catch (e) {
+      } catch {
         // ignore trailing
       }
     }

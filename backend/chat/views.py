@@ -1,6 +1,8 @@
 import logging
 import json
 import time
+import uuid
+from django.core.serializers.json import DjangoJSONEncoder
 from rest_framework import generics, status, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -9,6 +11,9 @@ from django.http import HttpResponse, StreamingHttpResponse
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 from django.conf import settings
+from django.db.models import Q
+
+from config.rls import rls_context
 
 logger = logging.getLogger(__name__)
 
@@ -18,8 +23,57 @@ from .serializers import (
     MessageSerializer, SavedAnswerSerializer
 )
 from rag.services.pipeline import RAGPipeline
-from rag.services.gemini_service import gemini_service
-from documents.models import Document, DocumentChunk
+from rag.services.gemini_service import (
+    gemini_service,
+    AIQuotaExceededError,
+    AIConcurrentStreamLimitError,
+)
+from documents.models import Document, DocumentChunk, KnowledgeCollection
+
+ALLOWED_CHAT_SCOPES = {'all', 'institutional', 'personal_all', 'collection', 'document'}
+
+
+def _parse_optional_uuid(raw_value, field_name):
+    if not raw_value:
+        return None
+    try:
+        return uuid.UUID(str(raw_value))
+    except (ValueError, TypeError):
+        raise ValueError(f'Invalid {field_name} identifier.')
+
+
+def _resolve_chat_targets(user, conversation, request_data):
+    """Centralized ownership & scope validation for AskQuestionView and AskQuestionStreamView."""
+    raw_scope = (request_data.get('scope') or conversation.scope or 'all').strip()
+    if raw_scope not in ALLOWED_CHAT_SCOPES:
+        raw_scope = 'all'
+
+    if 'collection_id' in request_data:
+        active_collection = _parse_optional_uuid(request_data.get('collection_id'), 'collection_id')
+    else:
+        active_collection = conversation.collection_id
+
+    if 'document_id' in request_data:
+        active_document = _parse_optional_uuid(request_data.get('document_id'), 'document_id')
+    else:
+        active_document = conversation.document_id
+
+    if active_collection:
+        active_collection = get_object_or_404(KnowledgeCollection, id=active_collection, owner=user).id
+    if active_document:
+        active_document = get_object_or_404(
+            Document.objects.filter(Q(visibility='published', is_personal=False) | Q(uploaded_by=user)),
+            id=active_document,
+        ).id
+
+    if active_document:
+        active_scope = 'document'
+    elif active_collection:
+        active_scope = 'collection'
+    else:
+        active_scope = raw_scope
+
+    return active_scope, active_collection, active_document
 
 class ConversationListCreateView(generics.ListCreateAPIView):
     serializer_class = ConversationSerializer
@@ -54,17 +108,19 @@ class AskQuestionView(APIView):
     stores user and assistant messages, and creates verified citations.
     """
     permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = 'chat'
 
     def post(self, request):
         question = (request.data.get('question') or request.data.get('query') or '').strip()
         if not question:
             return Response({'error': 'Question cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
+        max_chars = int(getattr(settings, 'RAG_MAX_QUERY_CHARS', 2000))
+        if len(question) > max_chars:
+            return Response({'error': f'Question exceeds maximum allowed length ({max_chars} characters).'}, status=status.HTTP_400_BAD_REQUEST)
 
         conversation_id = request.data.get('conversation_id')
         category_filter = request.data.get('category')
         scope = request.data.get('scope', 'all')
-        collection_id = request.data.get('collection_id')
-        document_id = request.data.get('document_id')
         language = request.data.get('language') or getattr(request.user, 'preferred_language', 'English')
         if language == 'hi':
             language = 'Hindi'
@@ -73,41 +129,30 @@ class AskQuestionView(APIView):
         elif language == 'en':
             language = 'English'
 
-        # 1. Get or create conversation
         if conversation_id:
-            conversation = get_object_or_404(Conversation, id=conversation_id, user=request.user)
-            # If conversation has a default title, derive meaningful title from first question
+            try:
+                conv_uuid = _parse_optional_uuid(conversation_id, 'conversation_id')
+            except ValueError as err:
+                return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
+            conversation = get_object_or_404(Conversation, id=conv_uuid, user=request.user)
             if conversation.title in ['New Academic Inquiry', 'New Conversation']:
                 conversation.title = question[:45] + ('...' if len(question) > 45 else '')
                 conversation.save(update_fields=['title', 'updated_at'])
         else:
-            # Derive initial title from question
             derived_title = question[:45] + ('...' if len(question) > 45 else '')
             conversation = Conversation.objects.create(
                 user=request.user,
                 title=derived_title,
-                scope=scope or 'all'
+                scope=scope if scope in ALLOWED_CHAT_SCOPES else 'all'
             )
 
-        # Determine active retrieval context (Mode 1: Folder, Mode 2: Specific Document, Mode 3: Automatic / All)
-        if 'collection_id' in request.data:
-            active_collection = request.data.get('collection_id') or None
-        else:
-            active_collection = str(conversation.collection_id) if conversation.collection_id else None
+        try:
+            active_scope, active_collection, active_document = _resolve_chat_targets(
+                request.user, conversation, request.data
+            )
+        except ValueError as err:
+            return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
 
-        if 'document_id' in request.data:
-            active_document = request.data.get('document_id') or None
-        else:
-            active_document = str(conversation.document_id) if conversation.document_id else None
-
-        if active_document:
-            active_scope = 'document'
-        elif active_collection:
-            active_scope = 'collection'
-        else:
-            active_scope = scope if scope else (conversation.scope or 'all')
-
-        # Persist updated scope state to conversation
         conversation.scope = active_scope
         conversation.collection_id = active_collection
         conversation.document_id = active_document
@@ -117,8 +162,15 @@ class AskQuestionView(APIView):
         start_req_time = time.time()
         username = getattr(request.user, 'username', 'anonymous')
         user_role = getattr(request.user, 'role', 'student')
-        logger.info(f"[CHAT-API] Request received: user='{username}' (ID: {request.user.id}, role: {user_role}) | query='{question[:60]}' | conv_id={conversation_id}")
+        logger.info(f"[CHAT-API] Request received: user='{username}' (ID: {request.user.id}, role: {user_role}) | query_len={len(question)} | conv_id={conversation_id}")
         logger.info(f"[CHAT-API] Scope selected: scope='{active_scope}' | collection_id={active_collection} | document_id={active_document}")
+
+        try:
+            gemini_service.check_user_quota_available(request.user)
+        except AIQuotaExceededError as qe:
+            resp = Response({'error': str(qe), 'code': 'ai_quota_exceeded'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(qe.retry_after)
+            return resp
 
         # 2. Persist user message
         user_message = Message.objects.create(
@@ -132,16 +184,21 @@ class AskQuestionView(APIView):
         history_payload = [{'role': m.role, 'content': m.content} for m in past_messages]
 
         # 4. Execute Grounded RAG Pipeline with Scope Isolation
-        rag_output = RAGPipeline.execute(
-            query=question,
-            user=request.user,
-            conversation_history=history_payload,
-            category_filter=category_filter,
-            language=language,
-            scope=active_scope,
-            collection_id=active_collection,
-            document_id=active_document
-        )
+        try:
+            rag_output = RAGPipeline.execute(
+                query=question,
+                user=request.user,
+                conversation_history=history_payload,
+                category_filter=category_filter,
+                language=language,
+                scope=active_scope,
+                collection_id=active_collection,
+                document_id=active_document
+            )
+        except AIQuotaExceededError as qe:
+            resp = Response({'error': str(qe), 'code': 'ai_quota_exceeded'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(qe.retry_after)
+            return resp
 
         raw_answer = (rag_output.get('answer') or '').strip()
         if not raw_answer:
@@ -233,52 +290,72 @@ class AskQuestionStreamView(APIView):
     """
     Real-Time Server-Sent Events (SSE) Streaming Chat Endpoint:
     Streams response tokens progressively with minimal Time-To-First-Token (TTFT).
-    Yields events:
-      - 'status': status updates ('Searching documents...', 'Analyzing evidence...')
-      - 'token': new incremental text chunk for the answer
-      - 'complete': serialized final assistant message with verified citations
-      - 'error': error message if stream fails
     """
     permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = 'chat'
 
     def post(self, request, *args, **kwargs):
-        question = request.data.get('question') or request.data.get('query')
-        if not question or not str(question).strip():
+        raw_question = request.data.get('question') or request.data.get('query') or ''
+        question = str(raw_question).strip()
+        if not question:
             return Response(
                 {'error': 'Question cannot be empty.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        max_chars = int(getattr(settings, 'RAG_MAX_QUERY_CHARS', 2000))
+        if len(question) > max_chars:
+            return Response(
+                {'error': f'Question exceeds maximum allowed length ({max_chars} characters).'},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
         conversation_id = request.data.get('conversation_id')
         category_filter = request.data.get('category')
         language = request.data.get('language', 'English')
-        scope = request.data.get('scope')
-        collection_id = request.data.get('collection_id')
-        document_id = request.data.get('document_id')
 
-        # 1. Resolve or Create Conversation
-        if conversation_id:
-            conversation = get_object_or_404(
-                Conversation,
-                id=conversation_id,
-                user=request.user
-            )
-        else:
-            title = question[:50].strip() + ("..." if len(question) > 50 else "")
-            conversation = Conversation.objects.create(
-                user=request.user,
-                title=title
-            )
+        try:
+            gemini_service.check_user_quota_available(request.user)
+        except AIQuotaExceededError as qe:
+            resp = Response({'error': str(qe), 'code': 'ai_quota_exceeded'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(qe.retry_after)
+            return resp
 
-        active_collection = collection_id if collection_id else conversation.collection_id
-        active_document = document_id if document_id else conversation.document_id
+        try:
+            stream_slot = gemini_service.acquire_stream_slot(request.user)
+        except AIConcurrentStreamLimitError as cle:
+            resp = Response({'error': str(cle), 'code': 'concurrent_stream_limit'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = str(cle.retry_after)
+            return resp
 
-        if active_document:
-            active_scope = 'document'
-        elif active_collection:
-            active_scope = 'collection'
-        else:
-            active_scope = scope if scope else (conversation.scope or 'all')
+        try:
+            if conversation_id:
+                try:
+                    conv_uuid = _parse_optional_uuid(conversation_id, 'conversation_id')
+                except ValueError as err:
+                    gemini_service.release_stream_slot(request.user, stream_slot)
+                    return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
+                conversation = get_object_or_404(
+                    Conversation,
+                    id=conv_uuid,
+                    user=request.user
+                )
+            else:
+                title = question[:50].strip() + ("..." if len(question) > 50 else "")
+                conversation = Conversation.objects.create(
+                    user=request.user,
+                    title=title
+                )
+
+            try:
+                active_scope, active_collection, active_document = _resolve_chat_targets(
+                    request.user, conversation, request.data
+                )
+            except ValueError as err:
+                gemini_service.release_stream_slot(request.user, stream_slot)
+                return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            gemini_service.release_stream_slot(request.user, stream_slot)
+            raise
 
         conversation.scope = active_scope
         conversation.collection_id = active_collection
@@ -296,133 +373,142 @@ class AskQuestionStreamView(APIView):
         past_messages = list(conversation.messages.exclude(id=user_message.id).order_by('-created_at')[:6])[::-1]
         history_payload = [{'role': m.role, 'content': m.content} for m in past_messages]
 
-        def sse_event_stream():
-            try:
-                # Initial connected event
-                init_data = json.dumps({
-                    'event': 'connected',
-                    'conversation_id': str(conversation.id),
-                    'conversation_title': conversation.title,
-                    'user_message_id': str(user_message.id)
-                })
-                yield f"data: {init_data}\n\n"
+        stream_user = request.user
 
-                final_rag_output = None
-                for event_type, payload in RAGPipeline.execute_stream(
-                    query=question,
-                    user=request.user,
-                    conversation_history=history_payload,
-                    category_filter=category_filter,
-                    language=language,
-                    scope=active_scope,
-                    collection_id=active_collection,
-                    document_id=active_document
-                ):
-                    if event_type == 'status':
-                        event_payload = json.dumps({'event': 'status', 'stage': payload})
-                        yield f"data: {event_payload}\n\n"
-                    elif event_type == 'token':
-                        event_payload = json.dumps({'event': 'token', 'delta': payload})
-                        yield f"data: {event_payload}\n\n"
-                    elif event_type == 'complete':
-                        final_rag_output = payload
+        def _sse_body():
+            with rls_context(user=stream_user):
+                try:
+                    # Initial connected event
+                    init_data = json.dumps({
+                        'event': 'connected',
+                        'conversation_id': str(conversation.id),
+                        'conversation_title': conversation.title,
+                        'user_message_id': str(user_message.id)
+                    })
+                    yield f"data: {init_data}\n\n"
 
-                if not final_rag_output:
-                    final_rag_output = {
-                        'answer': 'No response generated.',
-                        'insufficient_evidence': True,
-                        'evidence_status': 'generation_error',
-                        'citations': [],
-                        'follow_up_questions': [],
-                        'response_time_ms': 0
-                    }
+                    final_rag_output = None
+                    for event_type, payload in RAGPipeline.execute_stream(
+                        query=question,
+                        user=stream_user,
+                        conversation_history=history_payload,
+                        category_filter=category_filter,
+                        language=language,
+                        scope=active_scope,
+                        collection_id=active_collection,
+                        document_id=active_document
+                    ):
+                        if event_type == 'status':
+                            event_payload = json.dumps({'event': 'status', 'stage': payload})
+                            yield f"data: {event_payload}\n\n"
+                        elif event_type == 'token':
+                            event_payload = json.dumps({'event': 'token', 'delta': payload})
+                            yield f"data: {event_payload}\n\n"
+                        elif event_type == 'complete':
+                            final_rag_output = payload
 
-                raw_answer = (final_rag_output.get('answer') or '').strip()
-                if not raw_answer:
-                    if final_rag_output.get('insufficient_evidence'):
-                        raw_answer = "I couldn't find relevant information in your uploaded documents for this question."
-                    else:
-                        raw_answer = "No response content could be generated for this question. Please try asking again."
+                    if not final_rag_output:
+                        final_rag_output = {
+                            'answer': 'No response generated.',
+                            'insufficient_evidence': True,
+                            'evidence_status': 'generation_error',
+                            'citations': [],
+                            'follow_up_questions': [],
+                            'response_time_ms': 0
+                        }
 
-                # Persist assistant message
-                assistant_message = Message.objects.create(
-                    conversation=conversation,
-                    role='assistant',
-                    content=raw_answer,
-                    response_status='insufficient_evidence' if final_rag_output.get('insufficient_evidence') else 'success',
-                    insufficient_evidence=final_rag_output.get('insufficient_evidence', False),
-                    model_identifier=getattr(settings, 'GEMINI_MODEL', 'gemini-3.1-flash-lite'),
-                    response_time_ms=final_rag_output.get('response_time_ms', 0),
-                    follow_up_suggestions=final_rag_output.get('follow_up_questions', [])
-                )
+                    raw_answer = (final_rag_output.get('answer') or '').strip()
+                    if not raw_answer:
+                        if final_rag_output.get('insufficient_evidence'):
+                            raw_answer = "I couldn't find relevant information in your uploaded documents for this question."
+                        else:
+                            raw_answer = "No response content could be generated for this question. Please try asking again."
 
-                # Batch persist citations
-                citation_instances = []
-                raw_citations = final_rag_output.get('citations', [])
-                if raw_citations:
-                    doc_ids = [c['document_id'] for c in raw_citations if c.get('document_id')]
-                    chunk_ids = [c['chunk_id'] for c in raw_citations if c.get('chunk_id')]
+                    # Persist assistant message
+                    assistant_message = Message.objects.create(
+                        conversation=conversation,
+                        role='assistant',
+                        content=raw_answer,
+                        response_status='insufficient_evidence' if final_rag_output.get('insufficient_evidence') else 'success',
+                        insufficient_evidence=final_rag_output.get('insufficient_evidence', False),
+                        model_identifier=getattr(settings, 'GEMINI_MODEL', 'gemini-3.1-flash-lite'),
+                        response_time_ms=final_rag_output.get('response_time_ms', 0),
+                        follow_up_suggestions=final_rag_output.get('follow_up_questions', [])
+                    )
 
-                    doc_map = {str(k): v for k, v in Document.objects.in_bulk(doc_ids).items()}
-                    chunk_map = {str(c.id): c for c in DocumentChunk.objects.filter(id__in=chunk_ids)} if chunk_ids else {}
+                    # Batch persist citations
+                    citation_instances = []
+                    raw_citations = final_rag_output.get('citations', [])
+                    if raw_citations:
+                        doc_ids = [c['document_id'] for c in raw_citations if c.get('document_id')]
+                        chunk_ids = [c['chunk_id'] for c in raw_citations if c.get('chunk_id')]
 
-                    for idx, citation_data in enumerate(raw_citations):
-                        try:
-                            doc_id = str(citation_data.get('document_id'))
-                            doc_instance = doc_map.get(doc_id)
-                            if not doc_instance:
+                        doc_map = {str(k): v for k, v in Document.objects.in_bulk(doc_ids).items()}
+                        chunk_map = {str(c.id): c for c in DocumentChunk.objects.filter(id__in=chunk_ids)} if chunk_ids else {}
+
+                        for idx, citation_data in enumerate(raw_citations):
+                            try:
+                                doc_id = str(citation_data.get('document_id'))
+                                doc_instance = doc_map.get(doc_id)
+                                if not doc_instance:
+                                    continue
+
+                                chunk_instance = None
+                                if citation_data.get('chunk_id'):
+                                    chunk_instance = chunk_map.get(str(citation_data['chunk_id']))
+
+                                citation_instances.append(MessageCitation(
+                                    message=assistant_message,
+                                    document=doc_instance,
+                                    document_chunk=chunk_instance,
+                                    citation_order=idx + 1,
+                                    page_number=citation_data.get('page_number'),
+                                    section_title=citation_data.get('section_title', '')[:255],
+                                    excerpt=citation_data.get('excerpt', ''),
+                                    similarity_score=citation_data.get('similarity', 0.0)
+                                ))
+                            except Exception as e:
+                                logger.warning(f"[SSE-STREAM] Citation serialization skipped: {e}")
                                 continue
 
-                            chunk_instance = None
-                            if citation_data.get('chunk_id'):
-                                chunk_instance = chunk_map.get(str(citation_data['chunk_id']))
+                        if citation_instances:
+                            MessageCitation.objects.bulk_create(citation_instances)
 
-                            citation_instances.append(MessageCitation(
-                                message=assistant_message,
-                                document=doc_instance,
-                                document_chunk=chunk_instance,
-                                citation_order=idx + 1,
-                                page_number=citation_data.get('page_number'),
-                                section_title=citation_data.get('section_title', '')[:255],
-                                excerpt=citation_data.get('excerpt', ''),
-                                similarity_score=citation_data.get('similarity', 0.0)
-                            ))
-                        except Exception as e:
-                            logger.warning(f"[SSE-STREAM] Citation serialization skipped: {e}")
-                            continue
+                    conversation.save()
 
-                    if citation_instances:
-                        MessageCitation.objects.bulk_create(citation_instances)
+                    serialized_assistant_message = MessageSerializer(
+                        assistant_message,
+                        context={'request': request}
+                    ).data
 
-                conversation.save()
+                    final_event = json.dumps({
+                        'event': 'complete',
+                        'conversation_id': str(conversation.id),
+                        'conversation_title': conversation.title,
+                        'message': serialized_assistant_message,
+                        'message_id': str(assistant_message.id),
+                        'answer': raw_answer,
+                        'content': raw_answer,
+                        'citations': serialized_assistant_message.get('citations', []),
+                        'follow_up_suggestions': final_rag_output.get('follow_up_questions', []),
+                        'insufficient_evidence': final_rag_output.get('insufficient_evidence', False),
+                        'evidence_status': final_rag_output.get('evidence_status', 'fully_supported'),
+                        'user_message_id': str(user_message.id),
+                        'response_time_ms': final_rag_output.get('response_time_ms', 0),
+                        'latency_breakdown_ms': final_rag_output.get('latency_breakdown', {})
+                    }, cls=DjangoJSONEncoder)
+                    yield f"data: {final_event}\n\n"
 
-                serialized_assistant_message = MessageSerializer(
-                    assistant_message,
-                    context={'request': request}
-                ).data
+                except Exception as stream_err:
+                    logger.error(f"[SSE-STREAM] Exception in stream generation: {type(stream_err).__name__}", exc_info=True)
+                    err_data = json.dumps({'event': 'error', 'error': 'An error occurred while generating the response.'})
+                    yield f"data: {err_data}\n\n"
 
-                final_event = json.dumps({
-                    'event': 'complete',
-                    'conversation_id': str(conversation.id),
-                    'conversation_title': conversation.title,
-                    'message': serialized_assistant_message,
-                    'message_id': str(assistant_message.id),
-                    'answer': raw_answer,
-                    'content': raw_answer,
-                    'citations': serialized_assistant_message.get('citations', []),
-                    'follow_up_suggestions': final_rag_output.get('follow_up_questions', []),
-                    'insufficient_evidence': final_rag_output.get('insufficient_evidence', False),
-                    'evidence_status': final_rag_output.get('evidence_status', 'fully_supported'),
-                    'user_message_id': str(user_message.id),
-                    'response_time_ms': final_rag_output.get('response_time_ms', 0),
-                    'latency_breakdown_ms': final_rag_output.get('latency_breakdown', {})
-                })
-                yield f"data: {final_event}\n\n"
-
-            except Exception as stream_err:
-                logger.error(f"[SSE-STREAM] Exception in stream generation: {stream_err}", exc_info=True)
-                err_data = json.dumps({'event': 'error', 'error': str(stream_err)})
-                yield f"data: {err_data}\n\n"
+        def sse_event_stream():
+            try:
+                yield from _sse_body()
+            finally:
+                gemini_service.release_stream_slot(stream_user, stream_slot)
 
         response = StreamingHttpResponse(sse_event_stream(), content_type='text/event-stream')
         response['Cache-Control'] = 'no-cache'
@@ -436,12 +522,19 @@ class SimplifyMessageView(APIView):
     without compromising factual fidelity.
     """
     permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = 'chat'
 
     def post(self, request, id):
         message = get_object_or_404(Message, id=id, conversation__user=request.user)
-        style = request.data.get('style', 'simple')
+        style = (request.data.get('style') or 'simple').strip()
+        allowed_styles = {'simple', 'detailed', 'steps', 'bullets', 'key_points', 'formal'}
+        if style not in allowed_styles:
+            return Response({'error': 'Invalid explanation style requested.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        simplified_text = gemini_service.simplify_answer(message.content, style)
+        try:
+            simplified_text = gemini_service.simplify_answer(message.content, style, user=request.user)
+        except ValueError as err:
+            return Response({'error': str(err)}, status=status.HTTP_429_TOO_MANY_REQUESTS)
         return Response({
             'success': True,
             'style': style,
@@ -457,8 +550,13 @@ class SavedAnswerListCreateView(generics.ListCreateAPIView):
         return SavedAnswer.objects.filter(user=self.request.user).select_related('message', 'message__conversation')
 
     def create(self, request, *args, **kwargs):
-        message_id = request.data.get('message_id')
-        note = request.data.get('note', '')
+        try:
+            message_id = _parse_optional_uuid(request.data.get('message_id'), 'message_id')
+        except ValueError as err:
+            return Response({'error': str(err)}, status=status.HTTP_400_BAD_REQUEST)
+        if not message_id:
+            return Response({'error': 'message_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        note = str(request.data.get('note', '') or '')[:500]
 
         message = get_object_or_404(Message, id=message_id, conversation__user=request.user)
         saved_obj, created = SavedAnswer.objects.get_or_create(

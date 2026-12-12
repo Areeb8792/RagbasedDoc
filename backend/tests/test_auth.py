@@ -1,3 +1,4 @@
+from django.core.cache import cache
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -5,6 +6,7 @@ from accounts.models import User
 
 class AuthenticationTests(APITestCase):
     def setUp(self):
+        cache.clear()
         self.register_url = reverse('auth-register')
         self.login_url = reverse('auth-login')
         self.me_url = reverse('auth-me')

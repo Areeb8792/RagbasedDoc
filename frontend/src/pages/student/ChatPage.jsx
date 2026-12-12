@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation, useSearchParams, useNavigate } from 'react-router-dom';
-import ReactMarkdown from 'react-markdown';
+import SafeMarkdown from '../../components/common/SafeMarkdown';
 import { chatService } from '../../services/chatService';
 import { documentIntelligenceService } from '../../services/documentIntelligenceService';
 import { SourceExplorerModal } from '../../components/chat/SourceExplorerModal';
@@ -12,8 +12,6 @@ import {
   Sparkles,
   Send,
   Plus,
-  Trash2,
-  Download,
   Mic,
   MicOff,
   Copy,
@@ -33,9 +31,6 @@ import {
   History,
   ChevronDown,
   Check,
-  File,
-  CheckCircle2,
-  RefreshCw,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -48,7 +43,6 @@ export const ChatPage = () => {
   const [currentConversationId, setCurrentConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [inputQuery, setInputQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('');
   const [loading, setLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
 
@@ -93,6 +87,9 @@ export const ChatPage = () => {
   const messagesEndRef = useRef(null);
   const textareaRef = useRef(null);
   const abortControllerRef = useRef(null);
+  const activeConvIdRef = useRef(null);
+  const initialQuestionRef = useRef(null);
+  const initialQuestionSentRef = useRef(false);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -102,20 +99,52 @@ export const ChatPage = () => {
     scrollToBottom();
   }, [messages, loading]);
 
-  // Load conversations on mount
+  const loadConversation = useCallback(async (conversationId) => {
+    try {
+      setLoading(true);
+      activeConvIdRef.current = conversationId;
+      setCurrentConversationId(conversationId);
+      setSearchParams({ id: conversationId });
+      const detail = await chatService.getConversationDetail(conversationId);
+      setMessages(detail.messages || []);
+      if (detail.collection) {
+        setSelectedFolder(detail.collection);
+      } else {
+        setSelectedFolder(null);
+      }
+      if (detail.document) {
+        setSelectedFile(detail.document);
+      } else {
+        setSelectedFile(null);
+      }
+    } catch {
+      toast.error('Could not load session messages.');
+    } finally {
+      setLoading(false);
+    }
+  }, [setSearchParams]);
+
+  // Load conversations on mount or explicit URL id change (skip mid-stream)
   useEffect(() => {
     const fetchConversations = async () => {
       try {
+        if (abortControllerRef.current) {
+          return;
+        }
+        const paramId = searchParams.get('id');
+        if (paramId && paramId === activeConvIdRef.current) {
+          return;
+        }
         const data = await chatService.getConversations();
         const convList = data.results || data || [];
         setConversations(convList);
 
-        const paramId = searchParams.get('id');
         if (paramId) {
           loadConversation(paramId);
-        } else if (location.state?.initialQuestion) {
-          handleSendQuestion(location.state.initialQuestion);
-        } else if (convList.length > 0 && !currentConversationId) {
+        } else if (location.state?.initialQuestion && !initialQuestionSentRef.current) {
+          initialQuestionSentRef.current = true;
+          initialQuestionRef.current = location.state.initialQuestion;
+        } else if (convList.length > 0 && !activeConvIdRef.current) {
           loadConversation(convList[0].id);
         }
       } catch (err) {
@@ -124,6 +153,7 @@ export const ChatPage = () => {
     };
 
     fetchConversations();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
   // Load folders & detect route state or URL pinned folder/file
@@ -176,39 +206,16 @@ export const ChatPage = () => {
     }
   }, [selectedFolder?.id]);
 
-  const loadConversation = async (conversationId) => {
-    try {
-      setLoading(true);
-      setCurrentConversationId(conversationId);
-      setSearchParams({ id: conversationId });
-      const detail = await chatService.getConversationDetail(conversationId);
-      setMessages(detail.messages || []);
-      if (detail.collection) {
-        setSelectedFolder(detail.collection);
-      } else {
-        setSelectedFolder(null);
-      }
-      if (detail.document) {
-        setSelectedFile(detail.document);
-      } else {
-        setSelectedFile(null);
-      }
-    } catch (err) {
-      toast.error('Could not load session messages.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleNewConversation = async () => {
     try {
       const newConv = await chatService.createConversation('New Academic Inquiry');
       setConversations([newConv, ...conversations]);
+      activeConvIdRef.current = newConv.id;
       setCurrentConversationId(newConv.id);
       setMessages([]);
       setSearchParams({ id: newConv.id });
       toast.success('Started new inquiry.');
-    } catch (err) {
+    } catch {
       toast.error('Failed to initialize new conversation.');
     }
   };
@@ -231,7 +238,7 @@ export const ChatPage = () => {
         }
       }
       toast.success('Inquiry removed.');
-    } catch (err) {
+    } catch {
       toast.error('Failed to remove inquiry.');
     }
   };
@@ -244,7 +251,7 @@ export const ChatPage = () => {
         prev.map((c) => (c.id === conversationId ? { ...c, title: newTitle.trim() } : c))
       );
       toast.success('Conversation renamed.');
-    } catch (err) {
+    } catch {
       toast.error('Failed to rename conversation.');
     }
   };
@@ -328,6 +335,7 @@ export const ChatPage = () => {
         async (event) => {
           if (event.event === 'connected') {
             if (!currentConversationId && event.conversation_id) {
+              activeConvIdRef.current = event.conversation_id;
               setCurrentConversationId(event.conversation_id);
               setSearchParams({ id: event.conversation_id });
             }
@@ -381,6 +389,7 @@ export const ChatPage = () => {
             );
 
             if (!currentConversationId && event.conversation_id) {
+              activeConvIdRef.current = event.conversation_id;
               setCurrentConversationId(event.conversation_id);
               setSearchParams({ id: event.conversation_id });
             }
@@ -482,6 +491,15 @@ export const ChatPage = () => {
     }
   };
 
+  useEffect(() => {
+    if (initialQuestionRef.current && !loading) {
+      const pendingQuestion = initialQuestionRef.current;
+      initialQuestionRef.current = null;
+      handleSendQuestion(pendingQuestion);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversations]);
+
   const handleCopyMessage = (text) => {
     navigator.clipboard.writeText(text);
     toast.success('Response copied to clipboard.');
@@ -507,7 +525,7 @@ export const ChatPage = () => {
         toast.success('Answer saved to bookmarks.');
         setMessages([...messages]);
       }
-    } catch (err) {
+    } catch {
       toast.error('Failed to update bookmark.');
     }
   };
@@ -742,7 +760,7 @@ export const ChatPage = () => {
                               </div>
                             ) : (
                               <div className="prose prose-sm prose-invert max-w-none text-xs sm:text-sm text-[#FBF8F5] leading-relaxed relative">
-                                <ReactMarkdown>{msg.content}</ReactMarkdown>
+                                <SafeMarkdown>{msg.content}</SafeMarkdown>
                                 {msg.is_streaming && (
                                   <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#EA7957] animate-pulse rounded-xs align-middle" />
                                 )}

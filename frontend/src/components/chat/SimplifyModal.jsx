@@ -26,7 +26,7 @@ export const SimplifyModal = ({ isOpen, onClose, messageId }) => {
     try {
       const data = await chatService.simplifyMessage(messageId, selectedStyle);
       setSimplifiedContent(data.simplified_content);
-    } catch (err) {
+    } catch {
       toast.error('Failed to generate alternate explanation.');
     } finally {
       setLoading(false);

@@ -174,7 +174,7 @@ export const RegisterPage = () => {
                 name="email"
                 value={formData.email}
                 onChange={handleChange}
-                placeholder="student@college.edu"
+                placeholder="you@university.edu"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7DAD1]/14 bg-[#160D08]/85 backdrop-blur-md text-[#FBF8F5] text-sm focus:outline-none focus:border-[#EA7957]/70 shadow-inner transition-all placeholder-[#D4C2B8]/40"
                 required
               />

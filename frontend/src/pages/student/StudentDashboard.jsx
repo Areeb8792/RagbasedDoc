@@ -22,10 +22,7 @@ import {
   ChevronRight,
   Zap,
   FolderInput,
-  CheckCircle2,
-  AlertCircle,
   FileText,
-  RefreshCw,
   FolderOpen,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -92,6 +89,7 @@ export const StudentDashboard = () => {
 
   const loadDashboardData = async () => {
     try {
+      await Promise.resolve();
       setLoading(true);
       const [statsData, foldersData, unorgData, convsData] = await Promise.all([
         documentIntelligenceService.getPersonalStats(),
@@ -113,7 +111,7 @@ export const StudentDashboard = () => {
   };
 
   useEffect(() => {
-    loadDashboardData();
+    void Promise.resolve().then(() => loadDashboardData());
   }, []);
 
   // Close menus when clicking outside
@@ -138,7 +136,7 @@ export const StudentDashboard = () => {
       setIsCreateFolderOpen(false);
       setNewFolderData({ name: '', description: '', color: '#EA7957', icon: 'folder' });
       toast.success(`Folder "${created.name}" created!`);
-    } catch (err) {
+    } catch {
       toast.error('Failed to create folder.');
     } finally {
       setCreatingFolder(false);
@@ -154,7 +152,7 @@ export const StudentDashboard = () => {
       setFolders((prev) => prev.map((f) => (f.id === editingFolder.id ? updated : f)));
       setEditingFolder(null);
       toast.success('Folder updated successfully.');
-    } catch (err) {
+    } catch {
       toast.error('Failed to update folder.');
     }
   };
@@ -172,7 +170,7 @@ export const StudentDashboard = () => {
       );
       setDeletingFolder(null);
       loadDashboardData();
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete folder.');
     }
   };
@@ -186,7 +184,7 @@ export const StudentDashboard = () => {
       setMovingDoc(null);
       setTargetFolderId('');
       loadDashboardData();
-    } catch (err) {
+    } catch {
       toast.error('Failed to move document.');
     }
   };

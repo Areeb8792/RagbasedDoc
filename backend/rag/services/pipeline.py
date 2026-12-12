@@ -2,7 +2,7 @@ import time
 import logging
 from typing import Dict, Any, List, Generator, Tuple
 from .retriever import retriever
-from .gemini_service import gemini_service
+from .gemini_service import gemini_service, AIQuotaExceededError
 from analytics.models import KnowledgeGap
 
 logger = logging.getLogger(__name__)
@@ -95,7 +95,7 @@ class RAGPipeline:
                 'follow_up_questions': ["Retry your inquiry"],
                 'retrieved_chunks_count': 0,
                 'response_time_ms': round((time.perf_counter() - t_pipeline_start) * 1000, 2),
-                'latency_breakdown': {'error': str(e)}
+                'latency_breakdown': {'retrieval_error': True},
             }
 
         retrieval_time_ms = round((time.perf_counter() - t_ret_start) * 1000, 2)
@@ -137,10 +137,13 @@ class RAGPipeline:
                     query=query,
                     retrieved_chunks=retrieved_chunks,
                     conversation_history=conversation_history,
-                    language=language
+                    language=language,
+                    user=user,
                 )
+        except AIQuotaExceededError:
+            raise
         except Exception as e:
-            logger.error(f"[RAG-PIPELINE] LLM generation failure for query '{query}': {e}", exc_info=True)
+            logger.error(f"[RAG-PIPELINE] LLM generation failure: {type(e).__name__}", exc_info=True)
             return {
                 'answer': "An error occurred while generating the answer. Please click retry to generate again.",
                 'insufficient_evidence': True,
@@ -168,8 +171,14 @@ class RAGPipeline:
         resolved_citations = cls._resolve_citations(generation_result, retrieved_chunks)
         citation_time_ms = round((time.perf_counter() - t_cit_start) * 1000, 2)
 
-        # 4. Knowledge Gap Recording
-        if insufficient_evidence and generation_result.get('evidence_status') == 'not_found':
+        # 4. Knowledge Gap Recording (strictly institutional scope only; never 'all' or personal)
+        if (
+            insufficient_evidence
+            and generation_result.get('evidence_status') == 'not_found'
+            and scope == 'institutional'
+            and not collection_id
+            and not document_id
+        ):
             cls._record_knowledge_gap(query, category_filter)
 
         total_latency_ms = round((time.perf_counter() - t_pipeline_start) * 1000, 2)
@@ -212,7 +221,7 @@ class RAGPipeline:
     ) -> Generator[Tuple[str, Any], None, None]:
         t_pipeline_start = time.perf_counter()
         username = getattr(user, 'username', 'anonymous') if user else 'anonymous'
-        logger.info(f"[RAG-PIPELINE-STREAM] Stream started: query='{query[:60]}' | user='{username}' | scope='{scope}'")
+        logger.info(f"[RAG-PIPELINE-STREAM] Stream started: user='{username}' | scope='{scope}' | query_len={len(query or '')}")
 
         yield ('status', 'Searching documents...')
 
@@ -262,7 +271,8 @@ class RAGPipeline:
                 })
             else:
                 ans = "I couldn't find relevant information in your uploaded documents for this question."
-                cls._record_knowledge_gap(query, category_filter)
+                if scope == 'institutional' and not collection_id and not document_id:
+                    cls._record_knowledge_gap(query, category_filter)
                 yield ('token', ans)
                 yield ('complete', {
                     'answer': ans,
@@ -290,7 +300,8 @@ class RAGPipeline:
                 query=query,
                 retrieved_chunks=retrieved_chunks,
                 conversation_history=conversation_history,
-                language=language
+                language=language,
+                user=user,
             )
 
             for event_type, payload in stream_gen:

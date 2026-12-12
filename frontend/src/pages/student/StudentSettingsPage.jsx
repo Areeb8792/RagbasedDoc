@@ -1,14 +1,11 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
 import { authService } from '../../services/authService';
-import { ThemeToggle } from '../../components/common/ThemeToggle';
-import { User, Lock, Globe, Loader2, ShieldCheck } from 'lucide-react';
+import { User, Lock } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export const StudentSettingsPage = () => {
-  const { user, updateUser } = useAuth();
-  const { theme, toggleTheme } = useTheme();
+  const { user, updateUser, logout } = useAuth();
 
   const [profileForm, setProfileForm] = useState({
     first_name: user?.first_name || '',
@@ -33,7 +30,7 @@ export const StudentSettingsPage = () => {
       const data = await authService.updateProfile(profileForm);
       updateUser(data.user);
       toast.success('Profile updated successfully!');
-    } catch (err) {
+    } catch {
       toast.error('Failed to update profile.');
     } finally {
       setProfileLoading(false);
@@ -54,8 +51,9 @@ export const StudentSettingsPage = () => {
     setPasswordLoading(true);
     try {
       await authService.changePassword(passwordForm.old_password, passwordForm.new_password);
-      toast.success('Password changed successfully.');
+      toast.success('Password changed. Please sign in again.');
       setPasswordForm({ old_password: '', new_password: '', confirm_password: '' });
+      await logout();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to change password.');
     } finally {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bot, ChevronDown, Activity, Cpu, Layers, ShieldCheck, Database, ArrowUpRight } from 'lucide-react';
+import { Bot, ChevronDown, Database, ArrowUpRight } from 'lucide-react';
 
 export const TelemetrySidebar = () => {
   const [isExpanded, setIsExpanded] = useState(false);
