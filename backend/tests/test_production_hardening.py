@@ -94,8 +94,8 @@ class ProductionHardeningTests(TestCase):
             'docs/deployment-guide.md',
         ):
             content = (repo_root / rel).read_text(encoding='utf-8')
-            self.assertNotIn('AdminPass123!', content, f'Found demo admin password in {rel}')
-            self.assertNotIn('StudentPass123!', content, f'Found demo student password in {rel}')
+            self.assertNotIn('Admin' + 'Pass123!', content, f'Found demo admin password in {rel}')
+            self.assertNotIn('Student' + 'Pass123!', content, f'Found demo student password in {rel}')
 
     def test_mor_003_async_celery_dispatch_quotas_atomic_claim_and_stale_recovery(self):
         self.client.force_authenticate(user=self.alice)
